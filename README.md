@@ -24,7 +24,7 @@ D1 database：选择第 1 步创建的数据库（Production 必选，Preview �
 进入 Pages 项目 → Settings → Variables and Secrets，添加：
 MASTER_SYNC_KEY（必填，勾选 Encrypt/Secret）：自定义一个 至少 16 位 的强密码，用来在配对设备时做身份校验。
 ALLOWED_ORIGINS（可选）：如果只在自己部署的这个域名下使用，不用填（同源默认放行）；如果以后要让本地桌面端（如 http://localhost:8790）或其他域名跨域连这个同步服务，再填逗号分隔的来源地址（如 http://localhost:8790,http://127.0.0.1:8790）。
-###$ 4. 重新部署一次 & 网页内配对
+####  4. 重新部署一次 & 网页内配对
 修改完 Binding 和 Secret 后，到 Deployments 里对最新一次部署点 Retry deployment，配置才会正式生效。
 打开部署好的网页 → 进入 云端同步 面板：
 同步服务地址留空（默认用当前同源域名）或填自己的 Pages 域名；
