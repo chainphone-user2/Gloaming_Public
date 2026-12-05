@@ -27,7 +27,7 @@ export function AppHelpModal({
    <div className="heading">
     <div>
      <h2 style={{margin:0}}>程序使用说明与帮助</h2>
-     <small className="hint">覆盖聊天、模型提速、世界书、记忆弧光、写作区与局域网同步；写作助手也依据同一份资料库回答程序问题。</small>
+     <small className="hint">覆盖内置人物卡包、单人与群聊、后台生成、世界书、记忆与弧光、创作工坊、移动端手势及多端同步。</small>
     </div>
     <button type="button" className="icon-close-btn" aria-label="关闭" onClick={onClose}>
      <Icon name="close"/>
@@ -38,7 +38,7 @@ export function AppHelpModal({
     <input
      type="search"
      aria-label="搜索使用说明"
-     placeholder="搜索功能、术语或排障关键词（如：思考强度、世界书、同步、伏笔…）"
+     placeholder="搜索功能、术语或排障关键词（如：群聊、后台生成、世界书、恢复内置、同步…）"
      value={query}
      onChange={e=>setQuery(e.target.value)}
     />
