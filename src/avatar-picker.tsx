@@ -1,0 +1,5 @@
+import {useRef,useState} from 'react';
+export function AvatarPicker({value,onChange,disabled=false}:{value?:string;onChange:(value:string)=>void;disabled?:boolean}){
+ const input=useRef<HTMLInputElement>(null),[error,E]=useState('');
+ return <><input hidden ref={input} type="file" accept="image/png,image/jpeg,image/webp" onChange={async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;E('');if(file.size>5*1024*1024||!['image/png','image/jpeg','image/webp'].includes(file.type)){E('请选择5 MB以内的PNG/JPEG/WebP。');return;}try{const data=await new Promise<string>((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(String(r.result));r.onerror=()=>reject(Error('读取失败'));r.readAsDataURL(file);});onChange(data);}catch{E('图片读取失败。');}}}/><button className="avatar-picker" disabled={disabled} title="更换头像" aria-label="更换用户头像" onClick={()=>input.current?.click()}>{value?<img src={value} alt="用户头像"/>:<span aria-hidden="true">＋</span>}</button>{error&&<p role="alert">{error}</p>}</>;
+}

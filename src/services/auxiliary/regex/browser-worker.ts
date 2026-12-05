@@ -1,0 +1,1 @@
+import {limitWorkerCapabilities} from '../../worker-capabilities';import {evaluateRegexJob} from './engine';import type {RegexJob} from './types';limitWorkerCapabilities();globalThis.onmessage=(event:MessageEvent<RegexJob>)=>{try{globalThis.postMessage({result:evaluateRegexJob(event.data)});}catch(e){globalThis.postMessage({error:e instanceof Error?e.message:String(e)});}};

@@ -1,0 +1,11 @@
+import {messageSourceClock} from './memory/time';
+import {candidateVariant,hasValidCandidate} from './state-identity';
+import type {ChatTurn} from './provider';
+import type {Message} from '../core/models';
+import type {Character} from '../core/models';
+/** Pure allowlist; raw cards never enter the template Worker. Returned text remains inert macro data. */
+export function characterMacroHost(actor:Character){const raw=actor.sourceData as any,card=raw?.data??raw??{},text=(key:string)=>typeof card[key]==='string'?card[key]:'';return {greetings:[actor.firstMessage??'',...(Array.isArray(card.alternate_greetings)?card.alternate_greetings.filter((v:unknown):v is string=>typeof v==='string'):[])],values:{charcreatornotes:actor.creatorNotes??'',mesexamplesraw:actor.exampleDialogue??'',charprompt:text('system_prompt'),charinstruction:text('post_history_instructions'),chardepthprompt:typeof card.extensions?.depth_prompt?.prompt==='string'?card.extensions.depth_prompt.prompt:'',charversion:text('character_version')}};}
+
+/** Native saved candidates and known source clocks only; an unsaved input is not a fabricated reply candidate. */
+export function chatMacroHost(messages:Message[],turns:ChatTurn[],generationType='normal'){const last=turns.at(-1),message=['regenerate','continue'].includes(generationType)?messages.at(-1):last?.messageId?messages.find(m=>m.id===last.messageId):undefined,values:Record<string,string>={};if(!message||message.role!=='assistant'){values.currentSwipeId='';values.lastSwipeId='';}else if(hasValidCandidate(message)){const variant=candidateVariant(message),raw=(message.sourceData as any)?.st?.swipes,variants=new Set([variant,...(message.replyCandidates??[]).map(c=>c.identity.variant),...(Array.isArray(raw)?raw.flatMap((text,index)=>typeof text==='string'?[index]:[]):[])]);values.currentSwipeId=String(variant+1);values.lastSwipeId=String(Math.max(...variants)+1);}
+ const visible=turns.filter(t=>t.role!=='system'),previous=[...visible.slice(0,-1)].reverse().find(t=>t.role==='user'),source=previous?.messageId?messages.find(m=>m.id===previous.messageId):undefined;const idleSince=!previous?null:source?messageSourceClock(source).time:undefined;return {values,idleSince};}

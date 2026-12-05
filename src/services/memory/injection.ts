@@ -1,0 +1,18 @@
+import type {MemorySource,MemoryRecord} from '../../core/memory';
+import {contentKey} from './frame';
+export const sourceKey=(s:MemorySource)=>JSON.stringify([s.id,s.candidateId??null,s.contentVersion??contentKey(s)]);
+export interface InjectionItem {id:string;text:string;representation:'summary'|'verbatim'|'narrative';sources:MemorySource[];channel:string;current?:boolean}
+/** One request-local registry. Summary interpretation and original quotation remain distinct. */
+export function injectionRegistry(){const texts=new Map<string,InjectionItem>(),quotes=new Set<string>(),narratives=new Set<string>(),summaries=new Map<string,InjectionItem>(),report:string[]=[],currentQuotes=new Map<string,string>(),currentNarratives=new Map<string,string>(),protectedHistoryIds=new Set<string>(),protectedSourceKeys=new Set<string>();
+ const textKey=(text:string)=>text.replace(/\r\n/g,'\n').trim();
+ function include(item:InjectionItem){const text=textKey(item.text),keys=item.sources.map(sourceKey),first=texts.get(text),signature=JSON.stringify([...keys].sort());
+  if(first&&first.representation===item.representation&&(first.id===item.id||keys.length>0&&JSON.stringify(first.sources.map(sourceKey).sort())===signature)){report.push('记忆去重：'+item.channel+' '+item.id+' 与 '+first.channel+' '+first.id+' 原文相同，保留已有来源通道');return false;}
+  if(first&&first.representation===item.representation)report.push('记忆保留：文本相同但来源版本不同或尚未确认：'+item.id+' / '+first.id);
+  if(item.representation==='verbatim'&&keys.length&&keys.every(k=>quotes.has(k))){for(const key of keys){const id=currentQuotes.get(key);if(id){protectedHistoryIds.add(id);protectedSourceKeys.add(key);}}report.push('记忆去重：'+item.channel+' '+item.id+' 的同版本原文已在请求中');return false;}
+  if(item.representation==='narrative'&&keys.length&&keys.every(k=>quotes.has(k)||narratives.has(k))){report.push('记忆去重：'+item.channel+' '+item.id+' 的同版本正文已由其它通道提供');return false;}
+  if(item.representation==='summary'&&keys.length){const prior=summaries.get(signature);if(prior&&textKey(prior.text)===text){report.push('记忆去重：同来源版本摘要 '+item.id+' 已由 '+prior.id+' 提供');return false;}if(prior)report.push('记忆保留：'+item.id+' 与 '+prior.id+' 来源相同但概括不同，不自动合并人工解释');else summaries.set(signature,item);}
+  if(item.representation==='verbatim')keys.forEach(k=>quotes.add(k));if(item.representation==='narrative')keys.forEach(k=>narratives.add(k));if(text)texts.set(text,item);return true;
+ }
+ return {include,report,protectedHistoryIds,protectedSourceKeys,observeCurrent:(source:MemorySource,historyId=source.id)=>{const key=sourceKey(source);currentQuotes.set(key,historyId);currentNarratives.set(key,historyId);quotes.add(key);narratives.add(key);},observeNarrative:(source:MemorySource,historyId=source.id)=>{const key=sourceKey(source);currentNarratives.set(key,historyId);narratives.add(key);},withoutCurrentNarratives:(sources:MemorySource[])=>sources.filter(source=>{const id=currentNarratives.get(sourceKey(source));if(id){protectedHistoryIds.add(id);protectedSourceKeys.add(sourceKey(source));return false;}return true;}),withoutCurrentQuotes:(sources:MemorySource[])=>sources.filter(source=>{const historyId=currentQuotes.get(sourceKey(source));if(historyId){protectedHistoryIds.add(historyId);protectedSourceKeys.add(sourceKey(source));return false;}return true;}),remainingQuotes:(sources:MemorySource[])=>sources.filter(s=>!quotes.has(sourceKey(s)))};
+}
+export const nativeInjection=(m:MemoryRecord):InjectionItem=>({id:m.id,text:m.recallMode==='verbatim'?m.sourceSnapshots.map(s=>s.text).join('\n'):m.text,representation:m.recallMode==='verbatim'?'verbatim':'summary',sources:m.sourceSnapshots,channel:'原生记忆'});

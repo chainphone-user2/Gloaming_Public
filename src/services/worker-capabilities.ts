@@ -1,0 +1,2 @@
+/** Shared limits for disposable template/regex workers; no new host APIs. */
+export function limitWorkerCapabilities(){for(const name of ['fetch','XMLHttpRequest','WebSocket','EventSource','importScripts','Worker','SharedWorker','indexedDB','caches','BroadcastChannel','setTimeout','setInterval','requestAnimationFrame'])try{Object.defineProperty(globalThis,name,{value:undefined,writable:false,configurable:false});}catch{}}

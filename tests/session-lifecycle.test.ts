@@ -1,0 +1,46 @@
+import {test} from 'node:test';import assert from 'node:assert/strict';import 'fake-indexeddb/auto';
+import {Repository} from '../src/data/repository';import {Workspace} from '../src/services/workspace';import {transitionSession} from '../src/services/session-lifecycle';
+import {createConversation} from '../src/services/memory/conversations';import {branchSession} from '../src/services/branches';import {stamp,type Session,type Message,type WorldBook,type WorldEntry} from '../src/core/models';
+import {writeMemory,updateMemory} from '../src/services/memory/records';import {readableMemory} from '../src/services/memory/frame';import {saveVariableBaseline} from '../src/services/auxiliary/state';
+import {extractMemory} from '../src/services/memory/extraction';import {summarize} from '../src/services/summarization';import {saveScene,extractScene} from '../src/services/scene';
+import {exportSnapshot,parseSnapshot,restoreCopies} from '../src/services/snapshot';
+import {exportChat,parseChat,importChat} from '../src/services/st-chat';
+async function fixture(){const r=new Repository(crypto.randomUUID()),w=new Workspace(r),actor=await w.character('测试',''),session=await createConversation(r,actor.id,'主线','',{type:'main'}),message=await w.message(session.id,'访客归还了钥匙。');return {r,w,actor,session,message};}
+type Fixture=Awaited<ReturnType<typeof fixture>>;const fresh=async(f:Fixture)=>(await f.r.list()).find((r):r is Session=>r.kind==='session'&&r.id===f.session.id)!;
+test('B05 end/archive/reopen preserve records and state, repeated actions never settle or audit twice',async()=>{
+ const f=await fixture();try{await writeMemory(f.r,f.session,{text:'归还钥匙',sourceIds:[f.message.id],status:'committed'});const records=await f.r.list(),before=records.filter(r=>r.id!==f.session.id),end=await transitionSession(f.r,await fresh(f),'end','阶段完成');assert.equal(end.branchState,'ended');assert.deepEqual((await f.r.list()).filter(r=>r.id!==f.session.id),before);const changes=await f.r.changes();await transitionSession(f.r,end,'end','重复点击');assert.equal((await f.r.changes()).length,changes.length);
+ const archive=await transitionSession(f.r,await fresh(f),'archive','保存档案');assert.equal(archive.lifecycle?.transitions.length,2);assert.equal(readableMemory(await f.r.list(),archive.id).length,1);const reopened=await transitionSession(f.r,archive,'reopen','继续原故事');assert.equal(reopened.branchState,'active');assert.equal(reopened.mainlineEpoch,0);assert.equal(reopened.lifecycle?.transitions.length,3);assert.deepEqual((await f.r.list()).filter(r=>r.id!==f.session.id),before);
+ }finally{await f.r.close();}
+});
+test('B05 closed sessions reject replies, edits/deletes, variable writes, memory review and scoped-book writes atomically',async()=>{
+ const f=await fixture();try{const mid=await writeMemory(f.r,f.session,{text:'候选',sourceIds:[f.message.id]}),book:WorldBook={...stamp('worldBook'),kind:'worldBook',title:'专属资料',binding:'session',targetId:f.session.id,enabled:true};await f.r.putMany([book]);const closed=await transitionSession(f.r,await fresh(f),'archive','归档');const before=await f.r.list(),changes=await f.r.changes(),memory=before.find(r=>r.id===mid)!;
+ await assert.rejects(()=>f.w.message(closed.id,'不应新增'),/只读/);await assert.rejects(()=>f.w.editMessage(f.message,'不应修改'),/只读/);await assert.rejects(()=>f.w.deleteMessage(f.message),/只读/);await assert.rejects(()=>saveVariableBaseline(f.r,closed,{x:1},{},{g:1},null,'不应改写'),/只读/);await assert.rejects(()=>updateMemory(f.r,closed.id,memory as any,'commit'),/只读|not writable/);
+ const entry:WorldEntry={...stamp('worldEntry'),kind:'worldEntry',bookId:book.id,title:'新条目',content:'不应新增',category:'setting',enabled:true};await assert.rejects(()=>f.r.put(entry),/只读/);await assert.rejects(()=>extractScene(f.r,closed),/结束或归档/);await assert.rejects(()=>f.r.beginGeneration(closed.id,'no-send'),/结束或归档/);
+ assert.deepEqual(await f.r.list(),before);assert.deepEqual(await f.r.changes(),changes);await f.w.save({...closed,title:'归档标题可整理'});assert.equal((await fresh(f)).title,'归档标题可整理');
+ }finally{await f.r.close();}
+});
+test('B05 active generation blocks closing and replacement, while replaced old mains cannot rewrite epoch or reopen',async()=>{
+ const f=await fixture();try{await f.r.beginGeneration(f.session.id,'live');const before=await f.r.list();await assert.rejects(async()=>transitionSession(f.r,await fresh(f),'end','不得中断'),/仍在生成/);await assert.rejects(()=>createConversation(f.r,f.actor.id,'新主线','',{type:'main',replaceMain:true}),/仍在生成/);assert.deepEqual(await f.r.list(),before);await f.r.endGeneration(f.session.id,'live');
+ const next=await createConversation(f.r,f.actor.id,'替代主线','',{type:'main',replaceMain:true}),old=await fresh(f);assert.equal(old.branchState,'archived');assert.equal(old.lifecycle?.transitions.at(-1)?.action,'archive');assert.equal(next.mainlineEpoch,1);const stable=await f.r.list();await assert.rejects(()=>transitionSession(f.r,old,'reopen','不允许双主线'),/已被替代/);assert.deepEqual(await f.r.list(),stable);assert.equal((await fresh(f)).mainlineEpoch,0);const branch=await branchSession(f.r,old,f.message.id,'从旧记录另开');assert.equal(branch.branchState,'active');assert.equal(branch.conversationType,'theatre');
+ }finally{await f.r.close();}
+});
+test('B05 memory extraction is cancelled on close and cannot commit a late candidate',async()=>{
+ const f=await fixture();try{await f.r.setSetting('modelConfig',{kind:'openai',model:'mock',baseUrl:'http://127.0.0.1:1/v1',stream:false});await f.r.setSetting('modelKey','synthetic-test',true);let ready!:()=>void;const started=new Promise<void>(resolve=>ready=resolve);
+ const task=extractMemory(f.r,await fresh(f),[f.message.id],undefined,'manual',async(_c,_k,_s,_t,signal)=>{ready();return new Promise<string>((_resolve,reject)=>{signal!.addEventListener('abort',()=>reject(signal!.reason),{once:true});});});const rejected=assert.rejects(task,/结束或归档|取消/);await started;await transitionSession(f.r,await fresh(f),'end','结束提炼');await rejected;assert.equal((await f.r.list()).some(r=>r.kind==='memory'),false);
+ }finally{await f.r.close();}
+});
+test('B05 close/reopen invalidates in-flight summaries and scene drafts without a second settlement',async()=>{
+ const f=await fixture(),originalFetch=globalThis.fetch;try{await f.r.setSetting('modelConfig',{kind:'openai',model:'mock',baseUrl:'http://127.0.0.1:1/v1',stream:false});await f.r.setSetting('modelKey','synthetic-test',true);let ready!:()=>void,deliver!:(response:Response)=>void;const started=new Promise<void>(resolve=>ready=resolve);globalThis.fetch=async()=>{ready();return new Promise<Response>(resolve=>deliver=resolve);};
+ const base=await fresh(f),task=summarize(f.r,base,1,1,false),rejected=assert.rejects(task,/生命周期已变化/);await started;const closed=await transitionSession(f.r,base,'end','结束'),reopened=await transitionSession(f.r,closed,'reopen','重开');deliver(new Response(JSON.stringify({choices:[{message:{content:'{"summary":"归还钥匙。","title":"钥匙","keywords":[],"dictionary":[]}'}}]}),{headers:{'Content-Type':'application/json'}}));await rejected;assert.equal((await f.r.list()).some(r=>r.kind==='summary'),false);
+ await assert.rejects(()=>saveScene(f.r,base,'地点：灯塔',[{id:f.message.id,text:f.message.text}]),/生命周期已变化/);assert.equal((await fresh(f)).sceneState,undefined);assert.equal(reopened.lifecycle?.transitions.length,2);
+ }finally{globalThis.fetch=originalFetch;await f.r.close();}
+});
+test('B05 pending recovery remains pending after reopen; lifecycle audit survives backup copies and sync',async()=>{
+ const f=await fixture();try{const s=await f.w.save({...await fresh(f),candidateRecovery:{messageId:f.message.id,candidateId:'st:0',reason:'需核对',auxiliary:true}}),end=await transitionSession(f.r,s,'end','暂存'),open=await transitionSession(f.r,end,'reopen','回来核对');assert.deepEqual(open.candidateRecovery,s.candidateRecovery);await assert.rejects(()=>f.r.beginGeneration(open.id,'blocked'),/待恢复/);
+ const copies=restoreCopies(parseSnapshot(await exportSnapshot(f.r)),[]),copy=copies.records.find((r):r is Session=>r.kind==='session')!;assert.deepEqual(copy.lifecycle,open.lifecycle);assert.ok(copy.candidateRecovery);const target=new Repository(crypto.randomUUID());try{const changes=await f.r.changes();await target.applySyncChanges(await f.r.deviceId(),changes.map(c=>({sequence:c.sequence!,record:c.record!,operation:c.operation})),changes.at(-1)!.sequence!);assert.deepEqual((await target.list()).find((r):r is Session=>r.kind==='session'&&r.id===open.id)?.lifecycle,open.lifecycle);}finally{await target.close();}
+ }finally{await f.r.close();}
+});
+test('B05 native ST copy preserves archived status and audit without blocking initial import or permitting later writes',async()=>{
+ const f=await fixture();try{const closed=await transitionSession(f.r,f.session,'archive','保留归档'),imported=await importChat(f.r,parseChat(exportChat(closed,f.actor,[f.message])),f.actor,'归档副本');assert.equal(imported.branchState,'archived');assert.deepEqual(imported.lifecycle,closed.lifecycle);await assert.rejects(()=>f.w.message(imported.id,'不应写入'),/只读/);assert.equal((await f.r.list()).filter(r=>r.kind==='message'&&r.sessionId===imported.id).length,1);
+ }finally{await f.r.close();}
+});

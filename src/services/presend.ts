@@ -1,0 +1,8 @@
+import type {Repository} from '../data/repository';
+import {stamp,type RecordEntity,type Message} from '../core/models';
+import {sessionMessages,reminderTarget} from './continuity';
+import {markSpecialMemory,memorySpeaker} from './special-memory';
+import {assertSessionWritable} from './session-policy';
+import {assertStateReady} from './state-recovery';
+/** Compile against the exact reserved record versions that will be committed, once. */
+export async function stageUserSend(repository:Repository,records:RecordEntity[],sessionId:string,draft:string|undefined,guards:{key:string;revision:string|undefined}[]=[],options:{enableLegacyReminder?:boolean}={}){const baseRevisions=new Map(records.map(r=>[r.id,r.revision]));return repository.prepareCommand(current=>{if(current.length!==baseRevisions.size||current.some(r=>baseRevisions.get(r.id)!==r.revision))throw Error('发送准备期间资料已变化，输入草稿保留');const session=current.find(r=>r.kind==='session'&&r.id===sessionId&&!r.deletedAt);if(session?.kind!=='session')throw Error('会话已不存在');assertSessionWritable(session);assertStateReady(session);if(draft===undefined)return [];if(!draft.trim())throw Error('消息不能为空');const previous=sessionMessages(current.filter((r):r is Message=>r.kind==='message'),sessionId),remembered=options.enableLegacyReminder?reminderTarget(draft,previous):undefined,last=current.filter((r):r is Message=>r.kind==='message'&&r.sessionId===sessionId).reduce((max,m)=>Math.max(max,Date.parse(m.createdAt??m.updatedAt)||0),0),message:Message={...stamp('message'),kind:'message',sessionId,role:'user',text:draft,incomplete:false,createdAt:new Date(Math.max(Date.now(),last+1)).toISOString()};return [...(remembered?[markSpecialMemory(remembered,memorySpeaker(remembered,current))]:[]),message];},guards);}

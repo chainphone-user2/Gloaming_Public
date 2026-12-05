@@ -1,0 +1,7 @@
+.arc-notes { display: flex; flex-wrap: wrap; gap: .6rem; }
+.arc-notes .arc-note { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: .15rem .55rem; max-width: 100%; padding: .55rem .85rem; border-radius: 3px 9px 3px 3px; border-inline-start: 3px solid currentColor; box-shadow: 0 2px 3px #0002; text-align: start; white-space: normal; overflow-wrap: anywhere; }
+.arc-note small { grid-column: 2; color: inherit; }
+.arc-notes .ongoing { background: #fff1c4; color: #604410; }
+.arc-notes .completed { background: #def2df; color: #215132; }
+.arc-notes .abandoned { background: #eee6e6; color: #66454a; }
+.arc-notes .stable { background: #e4e9fb; color: #374871; }

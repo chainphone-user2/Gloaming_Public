@@ -1,0 +1,13 @@
+import {installRuntimeLogging} from './services/runtime-logging';
+import {startOfflineApp} from './services/offline-app';
+import React from 'react';
+import {createRoot} from 'react-dom/client';
+import {App} from './ui';
+import './style.css';
+import './controls.css';
+import './workbench.css';
+import './ui-polish.css';
+import './preset-editor.css';
+installRuntimeLogging();
+startOfflineApp();
+createRoot(document.getElementById('root')!).render(<React.StrictMode><App/></React.StrictMode>);

@@ -1,0 +1,18 @@
+# Example Cloudflare Pages + D1 configuration for local Wrangler CLI (`npx wrangler pages dev`)
+# NOTE: Do NOT commit a `wrangler.toml` with a placeholder database_id if you bind D1 in
+# Cloudflare Pages Dashboard (Pages treats `wrangler.toml` as the source of truth when present).
+#
+# To use Wrangler CLI locally:
+#   1. Copy this file to `wrangler.toml` (and keep your real database_id synced with Dashboard)
+#   2. npx wrangler d1 create gloaming-theater-sync
+#   3. npx wrangler d1 migrations apply gloaming-theater-sync --local
+
+name = "gloaming-theater"
+compatibility_date = "2025-02-01"
+pages_build_output_dir = "dist"
+
+[[d1_databases]]
+binding = "SYNC_DB"
+database_name = "gloaming-theater-sync"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+migrations_dir = "migrations"

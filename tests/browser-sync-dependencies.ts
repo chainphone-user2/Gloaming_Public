@@ -1,0 +1,32 @@
+import 'fake-indexeddb/auto';
+import assert from 'node:assert/strict';
+import {mkdtemp,readFile,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {request as httpsRequest} from 'node:https';
+import {chromium,type Page} from 'playwright';
+import {createRuntime} from '../server/runtime';
+import {Repository} from '../src/data/repository';
+import {Workspace} from '../src/services/workspace';
+import {deleteCharacter} from '../src/services/character-delete';
+import {syncRound} from '../src/services/auto-sync';
+import {SyncDependencyError,dependencyIssues} from '../src/services/sync-dependencies';
+
+const root=await mkdtemp(join(tmpdir(),'workbench-dependency-ui-'));process.env.MOBILE_TRANSFER_DIR=join(root,'store');process.env.MOBILE_PAIRING_SECRET='dependency-ui-secret';
+execFileSync('C:/Program Files/Git/usr/bin/openssl.exe',['req','-x509','-newkey','rsa:2048','-nodes','-keyout',join(root,'key.pem'),'-out',join(root,'cert.pem'),'-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,IP:127.0.0.1'],{stdio:'ignore',windowsHide:true});
+const server=createRuntime(resolve('dist'),{key:await readFile(join(root,'key.pem')),cert:await readFile(join(root,'cert.pem'))});await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));const base=`https://127.0.0.1:${(server.address() as {port:number}).port}`;
+const browser=await chromium.launch({channel:'chrome',headless:true}),a=new Repository(crypto.randomUUID()),b=new Repository(crypto.randomUUID()),evidence:Record<string,unknown>={},errors:string[]=[];
+const fetcher:typeof fetch=async(input,init)=>new Promise<Response>((resolve,reject)=>{const request=httpsRequest(base+String(input),{method:init?.method??'GET',headers:init?.headers as Record<string,string>,rejectUnauthorized:false},response=>{const chunks:Buffer[]=[];response.on('data',chunk=>chunks.push(chunk));response.on('end',()=>resolve(new Response(Buffer.concat(chunks),{status:response.statusCode,headers:response.headers as Record<string,string>})));});request.on('error',reject);request.end(init?.body as string|undefined);});
+async function pair(id:string){const created=await fetcher('/api/pairing/start',{method:'POST',headers:{'X-Pairing-Admin':'dependency-ui-secret'}}),{code}=await created.json(),claimed=await fetcher('/api/pairing/claim',{method:'POST',body:JSON.stringify({code,deviceId:id})});return (await claimed.json()).token as string;}
+async function waitFor(check:()=>Promise<boolean>){const end=Date.now()+30000;while(Date.now()<end){if(await check())return;await new Promise(resolve=>setTimeout(resolve,200));}throw Error('UI sync timeout');}
+async function records(page:Page){return page.evaluate(async()=>{const database=await new Promise<IDBDatabase>(resolve=>{const r=indexedDB.open('narrative-workbench-v1');r.onsuccess=()=>resolve(r.result);});try{return await new Promise<any[]>(resolve=>{const r=database.transaction('records').objectStore('records').getAll();r.onsuccess=()=>resolve(r.result);});}finally{database.close();}});}
+try{
+ const wa=new Workspace(a),actor=await wa.character('关联冲突人物',''),ta=await pair(await a.deviceId()),tb=await pair(await b.deviceId());await syncRound(a,ta,fetcher);await syncRound(b,tb,fetcher);
+ const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844}}),page=await context.newPage();page.on('pageerror',error=>errors.push(error.message));await page.goto(base);await page.getByRole('button',{name:'对话功能',exact:true}).click();await page.getByRole('menuitem',{name:'运行日志',exact:true}).click();const logs=page.getByRole('dialog',{name:'运行日志',exact:true}),pairing=logs.getByRole('heading',{name:'HTTPS / 设备配对',exact:true}).locator('..');await pairing.getByLabel('可信端授权密钥').fill('dependency-ui-secret');await pairing.getByRole('button',{name:'生成配对码',exact:true}).click();await pairing.getByRole('status').filter({hasText:/配对码：\d{6}/}).waitFor();const code=(await pairing.getByRole('status').innerText()).match(/配对码：(\d{6})/)![1];await pairing.getByLabel('另一台设备的配对码').fill(code);await pairing.getByRole('button',{name:'领取配对',exact:true}).click();await pairing.getByRole('status').filter({hasText:'设备已配对'}).waitFor();await logs.getByLabel('启用自动同步').check();await waitFor(async()=>(await records(page)).some(record=>record.id===actor.id));
+ // Ensure baseline completed, then pause this third replica while A/B diverge offline.
+ await logs.getByLabel('启用自动同步').uncheck();const child=await new Workspace(b).session(actor.id,'离线新会话','保留新资料');await deleteCharacter(a,actor,null);await syncRound(a,ta,fetcher);await assert.rejects(()=>syncRound(b,tb,fetcher),SyncDependencyError);
+ await logs.getByLabel('启用自动同步').check();const conflict=logs.getByRole('region',{name:'同步关联冲突'});await conflict.waitFor();await waitFor(async()=>!await logs.getByLabel('启用自动同步').isChecked());let current=await records(page);assert.ok(current.find(record=>record.id===actor.id)&&!current.find(record=>record.id===actor.id).deletedAt);assert.ok(!current.some(record=>record.id===child.id));evidence.blockedWithoutPartialCommit=true;
+ const download=page.waitForEvent('download');await conflict.getByRole('button',{name:'导出待处理资料',exact:true}).click();const snapshot=JSON.parse(await readFile((await (await download).path())!,'utf8'));assert.ok(snapshot.records.some((record:any)=>record.id===child.id));evidence.pendingExportPreservesNewSession=true;
+ await conflict.getByRole('button',{name:'恢复父级并继续同步',exact:true}).click();await waitFor(async()=>(await records(page)).some(record=>record.id===child.id&&!record.deletedAt));await conflict.waitFor({state:'hidden'});current=await records(page);assert.deepEqual(dependencyIssues(current),[]);await syncRound(a,ta,fetcher);await syncRound(b,tb,fetcher);for(const repo of [a,b]){assert.deepEqual(dependencyIssues(await repo.list()),[]);assert.ok((await repo.list()).some(record=>record.id===child.id&&!record.deletedAt));}evidence.explicitUiRecoveryConverges=true;assert.deepEqual(errors,[]);evidence.pageErrors=errors;console.log('PASS: HTTPS 390px dependency conflict pauses without partial write; export and explicit parent recovery converge');
+}finally{await a.close();await b.close();await browser.close();await new Promise<void>(resolve=>server.close(()=>resolve()));await writeFile(resolve('验证记录_2026-11-13_同步关联整改浏览器.json'),JSON.stringify(evidence,null,2));}

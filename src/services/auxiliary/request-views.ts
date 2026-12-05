@@ -1,0 +1,3 @@
+import type {NativeRegexRule} from '../../core/preset-adapters';import {runRegexJob,type RegexItem,type RegexWorkerFactory} from './regex';
+/** Reused by history and ordinary message recalls. Raw quote memories are a separate channel. */
+export async function projectRegexItems(rules:NativeRegexRule[],items:RegexItem[],names:{char:string;user:string},signal?:AbortSignal,factory?:RegexWorkerFactory){const texts=new Map<string,string>(),report:string[]=[];let total=0;for(let i=0;i<items.length;i+=200){const result=await runRegexJob({rules,items:items.slice(i,i+200),names},signal,factory);for(const item of result.items){total+=item.text.length;if(total>2000000)throw Error('正则请求视图超过200万字');texts.set(item.id,item.text);}report.push(...result.report);}return {texts,report};}

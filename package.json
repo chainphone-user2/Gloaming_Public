@@ -1,0 +1,39 @@
+{
+  "name": "gloaming-theater",
+  "version": "2.0.2",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "mobile": "tsx server/runtime.ts",
+    "dev": "vite --host 0.0.0.0 --port 8790",
+    "build": "tsc --noEmit && vite build",
+    "lint": "tsc --noEmit",
+    "preview": "vite preview --host 0.0.0.0 --port 8790",
+    "test": "tsx --test tests/*.test.ts",
+    "test:coverage": "node --import tsx --test --experimental-test-coverage --test-coverage-include=\"src/**\" \"tests/*.test.ts\"",
+    "test:cert": "node --test tests/release-certificates.test.mjs",
+    "build:release": "node scripts/build-release.mjs"
+  },
+  "dependencies": {
+    "dompurify": "^3.4.17",
+    "json5": "2.2.3",
+    "marked": "^18.2.0",
+    "node-forge": "1.4.3",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "yaml": "2.8.1"
+  },
+  "devDependencies": {
+    "@types/jsdom": "^30.0.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "fake-indexeddb": "^6.0.0",
+    "https-proxy-agent": "^7.0.6",
+    "jsdom": "^31.0.0",
+    "playwright": "^1.65.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0",
+    "vite": "^6.0.0"
+  }
+}

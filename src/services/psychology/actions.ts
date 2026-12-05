@@ -1,0 +1,43 @@
+import {stateTranscript} from '../state-evidence';
+import {confirmCandidateIdentity} from '../state-identity';
+import {clearRecovery} from '../state-recovery';
+import {parseUpdates} from './parser';
+import {newId} from '../../core/id';import type {AuxiliaryState,Variables} from '../../core/auxiliary';import type {PsychologyState} from '../../core/psychology';import type {Session,RecordEntity,Message} from '../../core/models';import type {Repository} from '../../data/repository';
+import {beginAuxiliary,chainDigestSourcesFromMessages,anchorSourceOf,validSources,globalState,equal,boundVariableHistory,variant} from '../auxiliary/state';import {readTemplateSnapshot} from '../auxiliary/read';import {sessionMessages} from '../continuity';import {variableObject} from '../auxiliary/variables';
+import {validateConfig,fingerprint,dataPath,atPath} from './data';import {checkStateRules,evaluateUpdates,readValue} from './engine';import {initializePlan} from './runtime';
+function currentSession(records:RecordEntity[],base:Session){const value=records.find(r=>r.id===base.id);if(value?.kind!=='session'||value.deletedAt||value.revision!==base.revision)throw Error('心理配置或会话已变化，请重新打开面板');return value;}
+export async function savePsychologyConfig(repository:Repository,base:Session,input:unknown){const config=validateConfig(input);await repository.command(records=>[{...currentSession(records,base),psychology:config}]);}
+/** One native baseline transaction; existing auxiliary stores and lineage remain authoritative. */
+export async function savePsychologyBaseline(repository:Repository,base:Session,data:unknown|undefined,reason:string,metadata?:PsychologyState,expectedMessages?:{id:string;revision:string}[]){
+ if(!reason.trim()||reason.length>2000)throw Error('心理人工操作需要1至2000字符原因');
+ await repository.command(records=>{
+  const session=currentSession(records,base);if(!session.psychology?.enabled)throw Error('请先启用并保存心理配置');const config=validateConfig(session.psychology),originalMessages=sessionMessages(records.filter((r):r is Message=>r.kind==='message'&&!r.contextExcluded),session.id),messages=originalMessages.map(confirmCandidateIdentity);
+  if(expectedMessages&&!equal(messages.map(m=>({id:m.id,revision:m.revision})),expectedMessages))throw Error('心理操作期间消息已变化，请重新打开面板');
+  // Explicit human baseline can repair stale provenance. It does not reuse an expired automatic plan.
+  const fallback=readTemplateSnapshot(session,messages,[]),old=session.auxiliary,seedBase:AuxiliaryState=old??{version:1,local:variableObject(fallback.scopes?.local??{}),message:variableObject(fallback.scopes?.message??{}),sources:[]};
+  const candidateBase=data===undefined?seedBase:{...seedBase,message:{...seedBase.message,stat_data:variableObject(data)}};
+  const seed=initializePlan({version:1,sessionId:session.id,sessionRevision:session.revision,globalRevision:globalState(records)?.revision??null,before:candidateBase,after:structuredClone(candidateBase),globalBefore:{},globalInput:{},globalAfter:{},operations:0},session,records,{confirmRecovery:true}).after;
+  const nextData=data===undefined?variableObject(seed.message.stat_data):variableObject(data);checkStateRules(nextData,config);
+  if(old?.psychology&&data!==undefined){for(const rule of config.rules)if(rule.frozen&&!equal(atPath(old.message.stat_data,dataPath(rule.path)),atPath(nextData,dataPath(rule.path))))throw Error('人工修改前请先解除字段冻结：'+rule.path);}
+  const state:AuxiliaryState={...seed,message:{...seed.message,stat_data:nextData},psychology:metadata??{...seed.psychology!,proposals:[]},sources:chainDigestSourcesFromMessages(stateTranscript(records.map(r=>messages.find(m=>m.id===r.id)??r),session.id)),baselineId:newId(),baselineOwner:'psychology',reason:reason.trim()};
+  const history=Array.isArray((session.sourceData as any)?.auxiliaryHistory)?(session.sourceData as any).auxiliaryHistory:[],updates:RecordEntity[]=[{...session,candidateRecovery:clearRecovery(session,'psychology'),auxiliary:state,sourceData:{...(session.sourceData as object??{}),auxiliaryHistory:boundVariableHistory([...history,{at:new Date().toISOString(),reason,before:old,after:state,owner:'psychology'}])}}],anchor=messages.at(-1);updates.push(...messages.filter((m,i)=>m!==originalMessages[i]&&m.id!==anchor?.id));if(anchor)updates.push({...anchor,auxiliaryBaseline:{state:structuredClone(state),anchor:anchorSourceOf(anchor)}});return updates;
+ });
+}
+export async function resolveProposal(repository:Repository,base:Session,id:string,accept:boolean,reason:string){
+ const records=await repository.list(),session=currentSession(records,base),state=session.auxiliary;if(!state?.psychology||!validSources(state.sources,records,session.id))throw Error('心理快照来源失效，请先重算或人工核对');const proposal=state.psychology.proposals.find(x=>x.id===id);if(!proposal)throw Error('候选已处理或不存在');
+ const owner=records.find((r):r is Message=>r.kind==='message'&&r.sessionId===session.id&&!r.deletedAt&&!r.contextExcluded&&(r.psychologyReport?.generationId===proposal.generationId||!!state.psychology!.replayReports?.some(x=>x.messageId===r.id&&x.report.generationId===proposal.generationId)));const ownerReport=owner?.psychologyReport?.generationId===proposal.generationId?owner.psychologyReport:state.psychology.replayReports?.find(x=>x.messageId===owner?.id&&x.report.generationId===proposal.generationId)?.report;if(!owner||ownerReport?.bodyFingerprint!==fingerprint(owner.text)||ownerReport.variant!==variant(owner))throw Error('候选原消息或候选版本已变化，不能确认');
+ let data=variableObject(state.message.stat_data),metadata=structuredClone(state.psychology);if(accept){const config=validateConfig(session.psychology),operation=proposal.operation,current=readValue(data,operation.path,config),before=current;if(!equal(before,proposal.before))throw Error('候选对应值已经变化，请重新提议');
+  const text='<UpdateVariable>\n'+JSON.stringify([{op:operation.op==='set'?'replace':operation.op==='add'?'delta':operation.op==='remove'?'remove':operation.op,path:operation.index===undefined?operation.path:'/'+[...dataPath(operation.path),String(operation.index)].map(x=>x.replace(/~/g,'~0').replace(/\//g,'~1')).join('/'),value:operation.value,from:operation.from,reason:reason+'；原提议：'+operation.reason,evidence:operation.evidence}])+'\n</UpdateVariable>';
+  const result=evaluateUpdates(data,metadata,text,config,'approval:'+newId(),parseUpdates(owner.text).body+'\n'+records.filter((r):r is Message=>r.kind==='message'&&r.sessionId===session.id&&r.role==='user').map(r=>r.text).join('\n'),false,true);if(result.report.status==='rejected')throw Error(result.report.changes.map(x=>x.detail).join('；'));data=result.data;metadata=result.metadata;
+ }
+ metadata.proposals=metadata.proposals.filter(x=>x.id!==id);await savePsychologyBaseline(repository,session,data,reason||'拒绝心理候选',metadata,sessionMessages(records.filter((r):r is Message=>r.kind==='message'&&!r.contextExcluded),session.id).map(m=>({id:m.id,revision:m.revision})));
+}
+export async function replayPsychology(repository:Repository,base:Session,reason:string){
+ const records=await repository.list(),session=currentSession(records,base),config=validateConfig(session.psychology),originalMessages=sessionMessages(records.filter((r):r is Message=>r.kind==='message'&&!r.contextExcluded),session.id),messages=originalMessages.map(confirmCandidateIdentity);
+ const empty:AuxiliaryState=session.stateBase?.auxiliary?structuredClone(session.stateBase.auxiliary):{version:1,local:{},message:{},sources:[]},plan=initializePlan({version:1,sessionId:session.id,sessionRevision:session.revision,globalRevision:null,before:empty,after:structuredClone(empty),globalBefore:{},globalInput:{},globalAfter:{},operations:0},session,records,{confirmRecovery:true});let data=variableObject(plan.after.message.stat_data),metadata=plan.after.psychology!;
+ const reports:NonNullable<PsychologyState['replayReports']>=[];
+ let latestUser='';for(const message of messages){if(message.role==='user')latestUser=message.text;if(message.role!=='assistant')continue;const result=evaluateUpdates(data,metadata,message.text,config,'replay:'+message.id,parseUpdates(message.text).body+'\n'+latestUser,!!message.incomplete);data=result.data;metadata=result.metadata;reports.push({messageId:message.id,report:{...result.report,bodyFingerprint:fingerprint(message.text),variant:variant(message)}});}
+ // Replay forms a new explicitly confirmed CURRENT baseline. It never relabels invalid old generic snapshots as valid.
+ metadata.replayReports=reports.slice(-64);
+ await savePsychologyBaseline(repository,session,data,'心理从当前初始配置重算；保留其它辅助变量；'+reason,metadata,messages.map(m=>({id:m.id,revision:m.revision})));
+}

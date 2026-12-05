@@ -1,0 +1,4 @@
+import 'fake-indexeddb/auto';import {test} from 'node:test';import assert from 'node:assert/strict';import {Repository} from '../src/data/repository';import {buildIndex,retrieve,defaultRag} from '../src/services/rag';
+test('live local BGE index and llama.cpp rerank work through current web service',{skip:process.env.LOCAL_MODEL_TEST!=='1'},async()=>{
+ const r=new Repository(crypto.randomUUID()),config={...defaultRag,enabled:true,topK:1,embedUrl:'http://localhost:8790/local-models/embed',rerankUrl:'http://localhost:8790/local-models/rerank'};const sources=[{id:'bridge',scope:'test',text:'青石桥头有一家茶馆，营业到深夜。'},{id:'forest',scope:'test',text:'松林里有一只松鼠。'}];try{const index=await buildIndex(r,config,sources);assert.equal(index.items[0].vector.length,1024);const result=await retrieve(r,config,'在哪里可以喝茶？',sources);assert.equal(result.items[0]?.id,'bridge');assert.deepEqual(result.warnings,[]);}finally{await r.close();}
+});

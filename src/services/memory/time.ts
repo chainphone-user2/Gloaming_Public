@@ -1,0 +1,8 @@
+import type {Message} from '../../core/models';
+/** ST currently emits ISO8601 with a zone. Ambiguous legacy locale timestamps are retained, never guessed. */
+export function parseSourceClock(value:unknown):number|undefined {
+ if(typeof value==='number')return Number.isFinite(value)&&Math.abs(value)<=8640000000000000?value:undefined;
+ if(typeof value!=='string')return;const match=value.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(Z|[+-]\d{2}:?\d{2})$/i);if(!match)return;const [,y,mo,d,h,mi,se,fraction]=match,wall=new Date(0);wall.setUTCFullYear(+y,+mo-1,+d);wall.setUTCHours(+h,+mi,+se,+(fraction??'0').padEnd(3,'0'));if(wall.getUTCFullYear()!==+y||wall.getUTCMonth()!==+mo-1||wall.getUTCDate()!==+d||wall.getUTCHours()!==+h||wall.getUTCMinutes()!==+mi||wall.getUTCSeconds()!==+se)return;const parsed=Date.parse(value);return Number.isFinite(parsed)?parsed:undefined;
+}
+export function messageSourceClock(message:Message){const data=message.sourceData as any,imported=data?.originalTimestamp!==undefined||!!data?.st,raw=imported?data?.originalTimestamp??data?.st?.send_date:message.createdAt,time=parseSourceClock(raw);return {time,basis:time!==undefined?imported?'ST原始消息时间':'来源消息创建时间':imported?'ST原始时间未识别，排序占位时间不作为消息时间':'缺少可识别的消息创建时间'};}
+export function formatSourceClock(time:number,offsetMinutes:number){const date=new Date(time+offsetMinutes*60000),sign=offsetMinutes>=0?'+':'-',minutes=Math.abs(offsetMinutes);return date.toISOString().slice(0,16).replace('T',' ')+' UTC'+sign+String(Math.floor(minutes/60)).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');}

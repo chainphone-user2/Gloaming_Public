@@ -1,0 +1,1 @@
+export function chunkText(text:string,max=1000):string[]{if(text.length<=max)return [text];const result:string[]=[];let start=0;while(start<text.length){let end=Math.min(start+max,text.length);if(end<text.length){const cut=Math.max(text.lastIndexOf('\n',end),text.lastIndexOf('。',end));if(cut>start+max/2)end=cut+1;}result.push(text.slice(start,end));start=end;}return result;}

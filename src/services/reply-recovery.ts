@@ -1,0 +1,47 @@
+import {validateDeliveryReceipt} from '../core/preset-adapters';
+import {logicalIdentity} from './state-identity';
+import {captureReplyCandidate,pruneOldFloorCandidates,replyCandidates} from './reply-candidates';
+import {macroWrites,macroMeta} from './preset-macro-state';
+import {matchesLogicalIdentity} from './state-identity';
+import {memoryFrameGuards,memoryEchoWrite,commitMemoryEcho,assertMemoryPlan} from './memory/retrieval';
+import {psychologyReply} from './psychology/runtime';
+import {applyCoreTurnForReply} from './psychology/core-adapter';
+import {commitAuxiliary} from './auxiliary/state';
+import {startPerfTrace} from './perf-trace';
+import {appendLog} from './app-log';
+import {stamp,type Message} from '../core/models';
+import type {Workspace} from './workspace';
+import type {GenerationCheckpoint} from './generation-checkpoint';
+export async function saveReply(workspace:Workspace,sessionId:string,text:string,incomplete:boolean,target?:Message,mode?:'continue'|'regenerate'){
+ if(!target)return workspace.message(sessionId,text,'assistant',incomplete);
+ const source=target.sourceData&&typeof target.sourceData==='object'?target.sourceData as Record<string,unknown>:{};
+ const attempts=Array.isArray(source.replyAttempts)?source.replyAttempts:[];
+ return workspace.save({...target,text:mode==='continue'?target.text+text:text,incomplete,sourceData:{...source,replyAttempts:[...attempts,{text:target.text,incomplete:target.incomplete,revision:target.revision,mode,at:new Date().toISOString()}]}});
+}
+export async function saveCheckpointReply(workspace:Workspace,checkpoint:GenerationCheckpoint,incomplete:boolean){
+ const perf=startPerfTrace('reply.save',checkpoint.sessionId);
+ appendLog({level:'info',event:'checkpoint.restore.start',message:'保存生成检查点',sessionId:checkpoint.sessionId,meta:{generationId:checkpoint.generationId,mode:checkpoint.mode,incomplete}});if(!checkpoint.text.trim())throw Error('草稿为空，未保存');
+ const hasGeneration=(record:import('../core/models').RecordEntity)=>record.kind==='message'&&Array.isArray((record.sourceData as any)?.generationIds)&&(record.sourceData as any).generationIds.includes(checkpoint.generationId);const prior=await workspace.repository.list();perf.mark('precheck');if(prior.some(r=>hasGeneration(r)&&r.kind==='message'&&r.sessionId===checkpoint.sessionId))return;if(prior.some(hasGeneration))throw Error('生成任务身份已用于其他会话，拒绝重复提交');
+ const macroMetadata=macroMeta(checkpoint.macroChanges),transactionMetadata={guards:[...macroMetadata.guards,...memoryFrameGuards(checkpoint.memoryPlan)],writes:macroMetadata.writes};
+ try{await workspace.repository.command(records=>{
+  perf.mark('commandRead');
+  const alreadySaved=records.find(record=>hasGeneration(record)&&record.kind==='message'&&record.sessionId===checkpoint.sessionId);
+  if(alreadySaved){if(alreadySaved.kind!=='message'||alreadySaved.sessionId!==checkpoint.sessionId)throw Error('生成任务身份已用于其他会话，拒绝重复提交');return [];}
+  const memoryRead=assertMemoryPlan(records,checkpoint.memoryPlan,checkpoint.sessionId);perf.mark('assertMemoryPlan');
+  if(checkpoint.source){const source=records.find(record=>record.id===checkpoint.source!.id);if(source?.kind!=='message'||source.sessionId!==checkpoint.sessionId||source.deletedAt||source.revision!==checkpoint.source.revision||!!checkpoint.source.logical&&!matchesLogicalIdentity(checkpoint.source.logical,source))throw Error('生成来源消息已变化，草稿保留；请复制文字后核对。');}
+   const finish=(message:Message,priorTarget?:Message)=>{if(checkpoint.nativeDelivery){const receipt={...validateDeliveryReceipt(checkpoint.nativeDelivery),status:incomplete?'partial' as const:checkpoint.nativeDelivery.status,mode:checkpoint.mode,contentVersion:logicalIdentity(message).contentVersion,generationId:checkpoint.generationId,at:new Date().toISOString()},source=message.sourceData as Record<string,unknown>|undefined,previous=Array.isArray(source?.nativeDeliveryReports)?source.nativeDeliveryReports:[],reports=[...previous,receipt];if(reports.length>64||JSON.stringify(reports).length>8000000)throw Error('当前回复的正文传输记录超过64项或800万字；草稿保留，请先导出核对，未删除旧记录');message={...message,sourceData:{...source,nativeDeliveryReports:reports}};}const domain=psychologyReply(records,checkpoint.auxiliaryPlan,message,checkpoint.generationId,checkpoint.mode,incomplete,checkpoint.text);perf.mark('psychologyReply');const saved=commitAuxiliary(records,domain.plan,domain.message,checkpoint.generationId,checkpoint.mode,domain.policy);perf.mark('commitAuxiliary');for(const record of saved)if(record.kind==='message'&&record.id===message.id&&record.auxiliary){record.auxiliary.psychologyBoundary=domain.boundary;if(domain.initialBefore)record.auxiliary.before=domain.initialBefore;}const writes=macroWrites(records,checkpoint.macroChanges,checkpoint.generationId,saved,macroMetadata,message,checkpoint.mode);perf.mark('macroWrites');const merged=new Map(records.map(r=>[r.id,r]));writes.forEach(r=>merged.set(r.id,r));const reply=writes.find(r=>r.id===message.id),session=merged.get(message.sessionId);if(reply?.kind==='message'&&session?.kind==='session'){const coreStep=session.isGroup?undefined:applyCoreTurnForReply(session,[...merged.values()],reply.text,{target:priorTarget,mode:checkpoint.mode,incomplete,deltaText:checkpoint.text});if(coreStep){reply.characterStateSnapshot=coreStep.snapshot;const nextSession={...session,characterState:coreStep.nextState};const idx=writes.findIndex(w=>w.id===session.id);if(idx>=0)writes[idx]=nextSession;else writes.push(nextSession);merged.set(session.id,nextSession);}const activeId=reply.replyIdentity?.candidateId??logicalIdentity(reply).candidateId;const retained=(reply.replyCandidates??[]).filter(c=>c.identity.candidateId!==activeId);reply.replyCandidates=retained.length?retained:undefined;}perf.mark('coreState');if(!incomplete&&checkpoint.memoryPlan?.retrieval)macroMetadata.writes['memoryEcho:'+checkpoint.sessionId]=memoryEchoWrite([...merged.values()],checkpoint.memoryPlan,checkpoint.generationId,memoryRead);perf.mark('memoryEcho');if(memoryRead){perf.count('sourceCollections',memoryRead.stats.sourceCollections);perf.count('echoReused',memoryRead.stats.echoReused);}if(!priorTarget&&!incomplete){const pruned=pruneOldFloorCandidates([...merged.values()],checkpoint.sessionId,message.id);for(const item of pruned)if(!writes.some(w=>w.id===item.id))writes.push(item);}return writes;};
+  const target=checkpoint.target;
+  if(target){const current=records.find(record=>record.id===target.id);if(current?.kind!=='message'||current.sessionId!==checkpoint.sessionId||current.deletedAt||current.revision!==target.revision)throw Error('原回复已变化，草稿保留；请复制文字后核对。');
+   const source=current.sourceData&&typeof current.sourceData==='object'?structuredClone(current.sourceData) as Record<string,unknown>:{};
+   const attempts=Array.isArray(source.replyAttempts)?source.replyAttempts:[],ids=Array.isArray(source.generationIds)?source.generationIds:[];
+   const session=records.find(r=>r.id===current.sessionId);if(session?.kind!=='session')throw Error('会话不存在');const candidates=replyCandidates(current,session,records),active=captureReplyCandidate(current,session,records),identity=checkpoint.mode==='continue'?active.identity:{version:1 as const,candidateId:checkpoint.generationId,variant:Math.max(...candidates.map(c=>c.identity.variant))+1};
+   const raw=(source as any).st;if(raw&&typeof raw==='object'){const st=structuredClone(raw);st.swipe_id=identity.variant;if(Array.isArray(st.swipes))st.swipes[identity.variant]=checkpoint.mode==='continue'?current.text+checkpoint.text:checkpoint.text;source.st=st;}
+   const attemptEntry:Record<string,unknown>={text:current.text,incomplete:current.incomplete,revision:current.revision,mode:checkpoint.mode,at:new Date().toISOString(),replyIdentity:active.identity};
+   if(checkpoint.mode==='continue'&&current.auxiliaryBaseline)attemptEntry.auxiliaryBaseline=current.auxiliaryBaseline;
+   return finish({...current,replyIdentity:identity,replyCandidates:candidates,text:checkpoint.mode==='continue'?current.text+checkpoint.text:checkpoint.text,incomplete,sourceData:{...source,generationIds:[...ids,checkpoint.generationId],replyAttempts:[...attempts,attemptEntry]}} as Message,current);
+  }
+  const last=records.filter((record):record is Message=>record.kind==='message'&&record.sessionId===checkpoint.sessionId).reduce((latest,message)=>Math.max(latest,Date.parse(message.createdAt??message.updatedAt)||0),0);
+  return finish({...stamp('message'),kind:'message',sessionId:checkpoint.sessionId,role:'assistant',replyIdentity:{version:1,candidateId:checkpoint.generationId,variant:0},text:checkpoint.text,incomplete,createdAt:new Date(Math.max(Date.now(),last+1)).toISOString(),...(checkpoint.speakerCharacterId?{speakerCharacterId:checkpoint.speakerCharacterId}:{}),...(checkpoint.speakerName?{speakerName:checkpoint.speakerName}:{}),...(checkpoint.groupBatchId?{groupBatchId:checkpoint.groupBatchId}:{}),sourceData:{generationIds:[checkpoint.generationId]}} as Message);
+ },transactionMetadata);perf.mark('finalizeAndPersist');perf.finish();}catch(error){const saved=await workspace.repository.list();if(saved.some(r=>hasGeneration(r)&&r.kind==='message'&&r.sessionId===checkpoint.sessionId))return;throw error;}
+ if(!incomplete&&!checkpoint.memoryPlan?.retrieval)await commitMemoryEcho(workspace.repository,checkpoint.memoryPlan,checkpoint.generationId).catch(error=>appendLog({level:'error',event:'memory.echo.failed',message:String(error),sessionId:checkpoint.sessionId}));
+}
