@@ -35,6 +35,7 @@ import {AppearancePanel,defaultAppearance,type Appearance} from './appearance';
 import {type MessageBaseline,batchMessages,deleteSession} from './services/message-actions';
 import {migrateWorldRules} from './services/world';
 import {ensureStorageCompacted} from './services/storage-compaction';
+import {ensureBuiltinCharacterPacksSeeded,restoreBuiltinCharacterPacks} from './services/builtin-packs';
 import {saveCheckpointReply} from './services/reply-recovery';
 import {withIdleTimeout,withPhaseTimeout} from './services/generation-timeout';
 import {migrateCardWorlds} from './services/card-world';
@@ -61,7 +62,7 @@ import {GroupSpeakerBar,type GroupRelayProgress} from './group-speaker-bar';
 import {createGroupSession,extractUserMentions,findGroupMemberConfig,findMessageSpeaker,forkSessionToGroup,getPresentGroupMembers,getRoundRobinGroupMembers,inspectForkableSessionSummary,isGroupSession,parseCharacterRelayMention,projectGroupTurnsForSpeaker,resolveGroupMemberModel,resolveGroupMemberPreset,stripHiddenRelayTags,updateGroupConfig} from './services/group-chat';
 import {type CardDraft} from './services/character-card';
 import {Modal,closeTopModal} from './modal';
-import {DOUBLE_BACK_EXIT_WINDOW_MS,installMobileBackGuard} from './services/mobile-back-guard';
+import {installMobileBackGuard} from './services/mobile-back-guard';
 import {formatPreview} from './services/context';
 import type {TokenBreakdown} from './services/token-budget';
 import {generate,GenerationInterrupted,type ChatTurn,type ModelConfig} from './services/provider';
@@ -172,7 +173,6 @@ useEffect(()=>{applyAppearanceToRoot(appearance);},[appearance,mediaTick]);
 useEffect(()=>{let live=true;void preloadMediaUrls(w.repository,collectMediaUris(all,appearance)).then(changed=>{if(live&&changed)setMediaTick(t=>t+1);});return()=>{live=false;};},[all,appearance]);
 const generation=useRef<AbortController|null>(null);const sending=useRef(false);const lastRequest=useRef<string|null>(null);const previewMacroFrame=useRef<MacroFrame|undefined>(undefined);const messageList=useRef<HTMLDivElement>(null),followLatest=useRef(true),initialScrollUntil=useRef(0);const [newMessages,NewMessages]=useState(false);function jumpLatest(){followLatest.current=true;initialScrollUntil.current=Date.now()+400;const element=messageList.current;if(element)element.scrollTop=element.scrollHeight;NewMessages(false);}const scheduleScrollBottom=useCallback(()=>{if(!followLatest.current){NewMessages(true);return;}requestAnimationFrame(()=>{const element=messageList.current;if(element&&followLatest.current){element.scrollTop=element.scrollHeight;NewMessages(false);}});},[]);useLayoutEffect(()=>{if(view!=='chat')return;followLatest.current=true;initialScrollUntil.current=Date.now()+650;NewMessages(false);const element=messageList.current;if(element)element.scrollTop=element.scrollHeight;},[sid,view]);
 const workspaceBackHandlerRef=useRef<(()=>boolean)|null>(null);
-const backExitTipTimerRef=useRef<ReturnType<typeof setTimeout>|null>(null);
 const backGuardRef=useRef({busy:false,view:'home' as 'home'|'chat',cid:'',navigate});
 function navigate(target:{view:'home'|'chat';characterId?:string;sessionId?:string;mode?:'chat';preserveSession?:boolean},committed=false){
  if(busy&&!committed){T('请等待当前保存完成，再切换。');return false;}
@@ -186,8 +186,7 @@ function navigate(target:{view:'home'|'chat';characterId?:string;sessionId?:stri
 backGuardRef.current={busy,view,cid,navigate};
 useEffect(()=>{
  if(typeof window==='undefined')return;
- const uninstall=installMobileBackGuard(window,{
-  windowMs:DOUBLE_BACK_EXIT_WINDOW_MS,
+ return installMobileBackGuard(window,{
   getContext:()=>{
    const snap=backGuardRef.current;
    return {
@@ -196,7 +195,8 @@ useEffect(()=>{
     leaveActiveChat:()=>{
      if(snap.view!=='chat')return false;
      if(workspaceBackHandlerRef.current?.())return true;
-     return snap.navigate({view:'home',characterId:snap.cid,preserveSession:true});
+     snap.navigate({view:'home',characterId:snap.cid,preserveSession:true});
+     return true;
     },
     stepMobileWorkspaceBack:()=>Boolean(workspaceBackHandlerRef.current?.()),
    };
@@ -204,24 +204,9 @@ useEffect(()=>{
   onOutcome:outcome=>{
    if(outcome.action==='busy-blocked'){
     T('请等待当前保存完成，再返回。');
-   }else if(outcome.action==='arm-exit'){
-    PlannedTip(outcome.message);
-    if(backExitTipTimerRef.current)clearTimeout(backExitTipTimerRef.current);
-    backExitTipTimerRef.current=setTimeout(()=>{
-     PlannedTip(prev=>prev===outcome.message?'':prev);
-     backExitTipTimerRef.current=null;
-    },DOUBLE_BACK_EXIT_WINDOW_MS);
    }
   },
-  onExit:()=>{
-   if(backExitTipTimerRef.current){clearTimeout(backExitTipTimerRef.current);backExitTipTimerRef.current=null;}
-   PlannedTip('');
-  },
  });
- return()=>{
-  uninstall();
-  if(backExitTipTimerRef.current){clearTimeout(backExitTipTimerRef.current);backExitTipTimerRef.current=null;}
- };
 },[]);
 function startSessionEditor(selected?:Character){if(busy||!canLeave())return;const actor=selected??character;if(!actor){CardEditor('new');return;}C(actor.id);EditSession('new');}
 const [externalPending,ExternalPending]=useState(false);const refreshGuard=useRef<()=>boolean>(()=>false);refreshGuard.current=()=>busy||generating||dirtyFields.size>0||Boolean(document.querySelector('[role="dialog"]'))||Boolean(document.querySelector('.message-editing'))||Boolean(branch||utility||resources||sessionEditor||persona||presets||settings||workshopOpen||workshopLibraryOpen||directorNotesOpen||cardEditor||chatImport||specialMemoryDraft||groupCreateOpen||groupManageOpen||preview!==null);
@@ -250,6 +235,11 @@ async function load(){
  if(hasInlineMedia){await migrateInlineMediaToBlobs(w.repository);mutated=true;}
  const compactRes=await ensureStorageCompacted(w.repository);
  if(compactRes.ran&&(compactRes.compactedRecords>0||compactRes.compactedChanges>0||compactRes.compactedConflicts>0))mutated=true;
+ const seededPacks=await ensureBuiltinCharacterPacksSeeded(w.repository);
+ if(seededPacks.installed.length>0||seededPacks.installedPersonas.length>0||seededPacks.updatedBindings.length>0||seededPacks.presetLibraryChanged||seededPacks.concurrentlySeeded){
+  mutated=true;
+  if(seededPacks.presetLibraryChanged||seededPacks.concurrentlySeeded)setPresetRevision(n=>n+1);
+ }
  A(mutated?await w.repository.list():bootRecords);
  if(hasInlineMedia){
   const updatedAppearance=await w.repository.setting<Appearance>('uiSettings');
@@ -421,6 +411,10 @@ async function importBatchExcerpt(file?:File){
  });
 }
 async function quickDuplicateCharacter(target:Character){
+ const clonedSourceData=target.sourceData!==undefined?structuredClone(target.sourceData):undefined;
+ if(clonedSourceData&&typeof clonedSourceData==='object'&&!Array.isArray(clonedSourceData)){
+  delete (clonedSourceData as Record<string,unknown>).builtinPackId;
+ }
  return run(async()=>{
   await w.createCharacter({
    name:target.name+' 副本',
@@ -440,7 +434,7 @@ async function quickDuplicateCharacter(target:Character){
    modelProfileId:target.modelProfileId??null,
    ...(target.defaultCoreConfig!==undefined?{defaultCoreConfig:structuredClone(target.defaultCoreConfig)}:{}),
    ...(target.defaultCoreTemplateId!==undefined?{defaultCoreTemplateId:target.defaultCoreTemplateId}:{}),
-   ...(target.sourceData!==undefined?{sourceData:structuredClone(target.sourceData)}:{}),
+   ...(clonedSourceData!==undefined?{sourceData:clonedSourceData}:{}),
    ...(target.adapters!==undefined?{adapters:structuredClone(target.adapters)}:{}),
    ...(target.presetOverrides!==undefined?{presetOverrides:structuredClone(target.presetOverrides)}:{}),
    ...(target.generationParameters!==undefined?{generationParameters:structuredClone(target.generationParameters)}:{}),
@@ -1071,7 +1065,7 @@ return <><LazyChunkBoundary fallback={null}>{nativeDisplay.error&&nativeDisplay.
    leftTab==='models'?<LazyChunkBoundary><ModelSettings inline repository={w.repository} onClose={()=>LeftTab('contacts')} onSaved={()=>{setModelRevision(n=>n+1);T('模型配置已保存');}}/></LazyChunkBoundary>:
   leftTab==='presets'?<LazyChunkBoundary><PresetEditor inline repository={w.repository} onSaved={()=>setPresetRevision(n=>n+1)} onClose={()=>LeftTab('contacts')}/></LazyChunkBoundary>:
   leftTab==='memory'?<MemoryPsychologyHub liteMode={isLiteMode} onSwitchToFullMode={()=>changeUiMode('full')} onOpenArc={()=>Utility('arc')} session={session} onOpenMemoryBook={()=>{if(!session){E('请先选择一个对话以查看记忆书');return;}FocusArcId(undefined);MemoryTab('book');Utility('memory');}} onOpenMemory={()=>{if(!session){E('请先选择一个对话以查看按楼层总结');return;}MemoryTab('summary');Utility('memory');}} onOpenRetrieval={()=>{if(session){MemoryTab('retrieval');Utility('memory');}else{Utility('rag');}}} onOpenRag={()=>Utility('rag')} onOpenWorld={()=>Resources('worldEntry')} onOpenData={()=>Utility('data')}/>:
-  leftTab==='settings'?<SettingsHub appearance={appearance} repository={w.repository} onChangeAppearance={AppearanceState} uiModePreference={uiModePreference} effectiveUiMode={effectiveUiMode} onChangeUiMode={changeUiMode} onOpenStorage={()=>{LogTab('storage');Utility('logs');}} onOpenLogs={()=>{LogTab('logs');Utility('logs');}} onOpenSync={()=>{LogTab('sync');Utility('logs');}} onOpenData={()=>Utility('data')} onOpenHelp={()=>Utility('help')}/>:
+  leftTab==='settings'?<SettingsHub appearance={appearance} repository={w.repository} onChangeAppearance={AppearanceState} uiModePreference={uiModePreference} effectiveUiMode={effectiveUiMode} onChangeUiMode={changeUiMode} onOpenStorage={()=>{LogTab('storage');Utility('logs');}} onOpenLogs={()=>{LogTab('logs');Utility('logs');}} onOpenSync={()=>{LogTab('sync');Utility('logs');}} onOpenData={()=>Utility('data')} onRestoreBuiltinPacks={()=>{if(busy)return;void (async()=>{let outcome:Awaited<ReturnType<typeof restoreBuiltinCharacterPacks>>|undefined;const ok=await run(async()=>{outcome=await restoreBuiltinCharacterPacks(w.repository);if(outcome.presetLibraryChanged)setPresetRevision(n=>n+1);});if(!ok||!outcome)return;const parts:string[]=[];if(outcome.restored.length)parts.push(`人物卡：${outcome.restored.join('、')}`);if(outcome.restoredPersonas.length)parts.push(`用户人设：${outcome.restoredPersonas.join('、')}`);if(outcome.updatedBindings.length)parts.push(`已补全绑定：${outcome.updatedBindings.join('、')}`);if(outcome.restoredLibraryCount>0)parts.push(`工坊资料 ${outcome.restoredLibraryCount} 项`);if(parts.length>0){const msg=`已恢复内置资料（${parts.join('；')}）`;T(msg);PlannedTip(msg);}else{T('内置人物卡包、人设与工坊资料均已完整');PlannedTip('于连·索黑尔、托尔金、玛蒂尔德人设与工坊资料库均已存在，无需重复导入。');}})();}} onOpenHelp={()=>Utility('help')}/>:
   undefined
  }
  worldBooks={worldBooks}

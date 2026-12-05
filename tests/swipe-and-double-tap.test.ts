@@ -9,8 +9,9 @@ import {
 import {
   BACK_GUARD_STATE_KEY,
   createMobileBackCoordinator,
-  DOUBLE_BACK_EXIT_WINDOW_MS,
+  GESTURE_ARM_COOLDOWN_MS,
   installMobileBackGuard,
+  MAX_ACTIVATED_GUARD_DEPTH,
   pushBackGuardSentinel,
   type MobileBackGuardWindowLike,
 } from '../src/services/mobile-back-guard';
@@ -141,8 +142,11 @@ test('Contacts UI demo, swipe hooks, narrow-desktop rail cleanup, and double-tap
   assert.ok(modal.includes('useEdgeBackSwipe'), 'Modal wires edge-start back swipe');
 
   const ui = readFileSync(resolve(root, 'src/ui.tsx'), 'utf8');
-  assert.ok(ui.includes('<FloatingToast'), 'Global error/tip popups use FloatingToast');
   assert.ok(ui.includes('installMobileBackGuard('), 'Root app installs WeChat-style back guard with exit re-entry protection');
+  assert.ok(
+    ui.includes("snap.navigate({view:'home',characterId:snap.cid,preserveSession:true});\n     return true;"),
+    'leaveActiveChat always consumes back gesture inside active chat even if canLeave cancels navigation'
+  );
   assert.ok(home.includes('useLayoutEffect') && home.includes('mobileBackRef.current=null'), 'WorkspaceHome registers and cleans up mobileBackHandlerRef in useLayoutEffect');
   const swipeHook = readFileSync(resolve(root, 'src/use-swipe-navigation.ts'), 'utf8');
   assert.equal(swipeHook.includes('Bidirectional'), false, 'Outdated bidirectional JSDoc comment removed from use-swipe-navigation.ts');
@@ -155,8 +159,8 @@ test('Contacts UI demo, swipe hooks, narrow-desktop rail cleanup, and double-tap
   assert.ok(modelSettings.includes('<DismissibleBanner'), 'ModelSettings inline notices use DismissibleBanner');
 });
 
-test('createMobileBackCoordinator resolves modal -> busy -> chat -> workspace -> double-back exit in strict priority order', () => {
-  const coordinator = createMobileBackCoordinator(DOUBLE_BACK_EXIT_WINDOW_MS);
+test('createMobileBackCoordinator resolves busy -> modal -> chat -> workspace -> stay-home in strict priority order without exiting', () => {
+  const coordinator = createMobileBackCoordinator();
   const idle = {
     closeTopModal: () => false,
     leaveActiveChat: () => false,
@@ -164,49 +168,34 @@ test('createMobileBackCoordinator resolves modal -> busy -> chat -> workspace ->
     isBusy: () => false,
   };
 
-  // 1. Topmost modal takes priority even when chat is active or busy
+  // 1. Busy state blocks navigation even before closing modals or leaving chat
   assert.deepEqual(
-    coordinator.handlePopState({...idle, closeTopModal: () => true, leaveActiveChat: () => true, isBusy: () => true}, 1000),
-    {action: 'modal-closed', repushSentinel: true}
+    coordinator.handlePopState({...idle, isBusy: () => true, closeTopModal: () => true, leaveActiveChat: () => true}),
+    {action: 'busy-blocked', repushSentinel: true}
   );
 
-  // 2. Busy state blocks navigation and re-pushes sentinel
+  // 2. Topmost modal takes priority when not busy
   assert.deepEqual(
-    coordinator.handlePopState({...idle, isBusy: () => true, leaveActiveChat: () => true}, 1100),
-    {action: 'busy-blocked', repushSentinel: true}
+    coordinator.handlePopState({...idle, closeTopModal: () => true, leaveActiveChat: () => true}),
+    {action: 'modal-closed', repushSentinel: true}
   );
 
   // 3. Active chat returns to home list before stepping workspace tabs
   assert.deepEqual(
-    coordinator.handlePopState({...idle, leaveActiveChat: () => true, stepMobileWorkspaceBack: () => true}, 1200),
+    coordinator.handlePopState({...idle, leaveActiveChat: () => true, stepMobileWorkspaceBack: () => true}),
     {action: 'chat-left', repushSentinel: true}
   );
 
   // 4. Secondary workspace page/tab steps back to contacts
   assert.deepEqual(
-    coordinator.handlePopState({...idle, stepMobileWorkspaceBack: () => true}, 1300),
+    coordinator.handlePopState({...idle, stepMobileWorkspaceBack: () => true}),
     {action: 'workspace-step-back', repushSentinel: true}
   );
 
-  // 5. At root home: 1st back arms double-back exit and re-pushes sentinel
-  assert.deepEqual(
-    coordinator.handlePopState(idle, 2000),
-    {action: 'arm-exit', repushSentinel: true, message: '再滑一次退出应用'}
-  );
-  assert.equal(coordinator.isExitArmed(3000), true);
-
-  // 6. After window expires, next back re-arms instead of exiting
-  assert.deepEqual(
-    coordinator.handlePopState(idle, 2000 + DOUBLE_BACK_EXIT_WINDOW_MS + 100),
-    {action: 'arm-exit', repushSentinel: true, message: '再滑一次退出应用'}
-  );
-
-  // 7. Second back within window confirms exit without re-pushing sentinel
-  assert.deepEqual(
-    coordinator.handlePopState(idle, 2000 + DOUBLE_BACK_EXIT_WINDOW_MS + 900),
-    {action: 'exit', repushSentinel: false}
-  );
-  assert.equal(coordinator.isExitArmed(2000 + DOUBLE_BACK_EXIT_WINDOW_MS + 950), false);
+  // 5. At root home: repeated backs always stay in app and never exit
+  assert.deepEqual(coordinator.handlePopState(idle), {action: 'stay-home', repushSentinel: true});
+  assert.deepEqual(coordinator.handlePopState(idle), {action: 'stay-home', repushSentinel: true});
+  assert.deepEqual(coordinator.handlePopState(idle), {action: 'stay-home', repushSentinel: true});
 });
 
 test('pushBackGuardSentinel pushes sentinel once and avoids duplicate history entries', () => {
@@ -378,15 +367,17 @@ test('isEditableOrIgnoredSwipeTarget and isHomeTabBlockedTarget protect active e
   }
 });
 
-test('P1-3 runtime: installMobileBackGuard arms sentinel on first user gesture and never re-enters popstate after exit', () => {
+test('installMobileBackGuard avoids unactivated pushState on Chromium mount, builds bounded user-activated cushion, and never exits app', () => {
   type Listener = () => void;
   const listeners = new Map<string, Set<Listener>>();
   const stack: unknown[] = [{ initial: true }];
   let pushCount = 0;
   let backCalls = 0;
   let nowMs = 5000;
-  let onExitCalls = 0;
   const outcomes: string[] = [];
+  let modalOpen = true;
+  let inChat = true;
+  const userActivation = { hasBeenActive: false, isActive: false };
 
   const emit = (type: string) => {
     const set = listeners.get(type);
@@ -394,40 +385,26 @@ test('P1-3 runtime: installMobileBackGuard arms sentinel on first user gesture a
     for (const fn of [...set]) fn();
   };
 
-  let rejectInitialPush = true;
   const fakeWin: MobileBackGuardWindowLike = {
     location: { href: 'https://example.test/' },
+    navigator: { userActivation },
     history: {
       get state() {
         return stack[stack.length - 1];
       },
       pushState(data: unknown) {
-        if (rejectInitialPush) {
-          // Simulate browser ignoring pushState before user activation
-          rejectInitialPush = false;
-          return;
-        }
         pushCount += 1;
         stack.push(data);
       },
       back() {
         backCalls += 1;
-        if (stack.length > 1) stack.pop();
-        // Simulate synchronous re-entrant popstate dispatched by history.back()
-        emit('popstate');
       },
     },
-    addEventListener(type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) {
+    addEventListener(type: string, listener: EventListenerOrEventListenerObject) {
       const raw = typeof listener === 'function' ? listener : () => listener.handleEvent({} as Event);
-      const wrapped: Listener = typeof options === 'object' && options?.once
-        ? () => {
-            listeners.get(type)?.delete(wrapped);
-            raw({} as Event);
-          }
-        : () => raw({} as Event);
+      const wrapped: Listener = () => raw({} as Event);
       if (!listeners.has(type)) listeners.set(type, new Set());
       listeners.get(type)!.add(wrapped);
-      // Store reference mapping so removeEventListener matches original listener
       (raw as unknown as { __wrapped?: Listener }).__wrapped = wrapped;
     },
     removeEventListener(type: string, listener: EventListenerOrEventListenerObject) {
@@ -438,48 +415,65 @@ test('P1-3 runtime: installMobileBackGuard arms sentinel on first user gesture a
   };
 
   const uninstall = installMobileBackGuard(fakeWin, {
-    windowMs: DOUBLE_BACK_EXIT_WINDOW_MS,
     now: () => nowMs,
     getContext: () => ({
-      closeTopModal: () => false,
+      closeTopModal: () => {
+        if (!modalOpen) return false;
+        modalOpen = false;
+        return true;
+      },
       isBusy: () => false,
-      leaveActiveChat: () => false,
+      leaveActiveChat: () => {
+        if (!inChat) return false;
+        inChat = false;
+        return true;
+      },
       stepMobileWorkspaceBack: () => false,
     }),
     onOutcome: outcome => outcomes.push(outcome.action),
-    onExit: () => {
-      onExitCalls += 1;
-    },
   });
 
-  // Initial push was dropped prior to user activation
+  // On Chromium fresh load (hasBeenActive=false), mount MUST NOT push an unactivated entry that poisons Entry 0
   assert.equal(pushCount, 0);
 
-  // First pointerdown gesture arms the sentinel once
-  emit('pointerdown');
+  // Tap 1: touchend + pointerup + click within 50ms -> throttled to exactly 1 user-activated push
+  userActivation.hasBeenActive = true;
+  userActivation.isActive = true;
+  emit('touchend');
+  nowMs += 20;
+  emit('pointerup');
+  nowMs += 20;
+  emit('click');
   assert.equal(pushCount, 1);
   assert.equal((fakeWin.history.state as Record<string, unknown>)[BACK_GUARD_STATE_KEY], true);
 
-  // First back at root home -> arm-exit & re-push sentinel
+  // Subsequent distinct user taps build cushion up to MAX_ACTIVATED_GUARD_DEPTH and stop there
+  for (let i = 0; i < MAX_ACTIVATED_GUARD_DEPTH + 3; i++) {
+    nowMs += GESTURE_ARM_COOLDOWN_MS + 50;
+    emit('click');
+  }
+  assert.equal(pushCount, MAX_ACTIVATED_GUARD_DEPTH);
+
+  // Back #1: closes modal, still has activated cushion -> does NOT push unactivated entry in popstate
+  userActivation.isActive = false;
   stack.pop();
   emit('popstate');
-  assert.deepEqual(outcomes, ['arm-exit']);
-  assert.equal(pushCount, 2);
-  assert.equal(backCalls, 0);
+  assert.deepEqual(outcomes, ['modal-closed']);
+  assert.equal(pushCount, MAX_ACTIVATED_GUARD_DEPTH);
 
-  // Second back within 2.2s -> exit! Detaches popstate BEFORE history.back(), no re-entry!
-  nowMs += 800;
+  // Back #2: leaves chat back to home -> still has activated cushion
   stack.pop();
   emit('popstate');
-  assert.equal(onExitCalls, 1);
-  assert.equal(backCalls, 1);
-  assert.equal(pushCount, 2, 'Must not re-push sentinel after exit');
-  assert.equal(listeners.get('popstate')?.size ?? 0, 0, 'popstate listener must be detached before history.back()');
+  assert.deepEqual(outcomes, ['modal-closed', 'chat-left']);
+  assert.equal(pushCount, MAX_ACTIVATED_GUARD_DEPTH);
 
-  // Even a subsequent stray popstate does nothing
+  // Back #3 & #4 at root home: stays on home, pushes fallback guard at depth 0, NEVER calls history.back()
+  stack.pop();
   emit('popstate');
-  assert.equal(backCalls, 1);
-  assert.equal(onExitCalls, 1);
+  stack.pop();
+  emit('popstate');
+  assert.deepEqual(outcomes, ['modal-closed', 'chat-left', 'stay-home', 'stay-home']);
+  assert.equal(backCalls, 0, 'Back-only guard must NEVER call window.history.back() to exit the app');
 
   uninstall();
 });

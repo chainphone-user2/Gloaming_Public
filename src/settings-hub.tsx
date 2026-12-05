@@ -12,6 +12,7 @@ export function SettingsHub({
  onOpenLogs,
  onOpenSync,
  onOpenData,
+ onRestoreBuiltinPacks,
  onOpenHelp,
  shortcutsSlot,
  effectiveUiMode='full',
@@ -24,6 +25,7 @@ export function SettingsHub({
  onOpenLogs:()=>void;
  onOpenSync:()=>void;
  onOpenData:()=>void;
+ onRestoreBuiltinPacks?:()=>void;
  onOpenHelp?:()=>void;
  shortcutsSlot?:ReactNode;
  uiModePreference?:UiModePreference;
@@ -79,6 +81,12 @@ export function SettingsHub({
       <Icon name="download"/>
       <span><b>数据备份与恢复</b><small>按分类选择性导出与恢复 JSON 备份（不含 API Key）</small></span>
      </button>
+     {onRestoreBuiltinPacks&&(
+      <button type="button" className="hub-item-btn" onClick={onRestoreBuiltinPacks}>
+       <Icon name="group"/>
+       <span><b>恢复内置人物卡包</b><small>恢复缺失的于连·索黑尔、托尔金、玛蒂尔德人设及工坊资料，已有项不重复</small></span>
+      </button>
+     )}
      {!isLite&&(
       <button type="button" className="hub-item-btn" onClick={onOpenLogs}>
        <Icon name="list"/>

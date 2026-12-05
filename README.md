@@ -1,4 +1,4 @@
-# Gloaming 2.0.2
+# Gloaming 2.0.3
 
 Gloaming 是一款本地优先（Local-First）的 AI 角色扮演对话与长篇创作工作台。人物卡、世界书、对话历史、书稿与设置默认保存在用户自己的浏览器 IndexedDB 中，支持 OpenAI 兼容接口与 Google Gemini 接口，并可选配自托管局域网/云端设备同步服务。
 

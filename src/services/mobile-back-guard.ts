@@ -1,6 +1,7 @@
-export const DOUBLE_BACK_EXIT_WINDOW_MS = 2200;
-
 export const BACK_GUARD_STATE_KEY = '__gloamingBackGuard';
+export const BACK_GUARD_SEQ_KEY = '__gloamingBackGuardSeq';
+export const MAX_ACTIVATED_GUARD_DEPTH = 3;
+export const GESTURE_ARM_COOLDOWN_MS = 120;
 
 export interface MobileBackContext {
   closeTopModal: () => boolean;
@@ -14,59 +15,52 @@ export type MobileBackOutcome =
   | { action: 'chat-left'; repushSentinel: true }
   | { action: 'workspace-step-back'; repushSentinel: true }
   | { action: 'busy-blocked'; repushSentinel: true }
-  | { action: 'arm-exit'; repushSentinel: true; message: string }
-  | { action: 'exit'; repushSentinel: false };
+  | { action: 'stay-home'; repushSentinel: true };
 
 /**
- * Pure WeChat-style hierarchical back coordinator:
- * 1. Close topmost modal/dialog if any
- * 2. Leave active conversation back to home list
- * 3. Step back inside mobile workspace (character detail -> contacts, secondary tab -> contacts)
- * 4. At root home, require a second back gesture within 2.2s to exit ("再滑一次退出应用")
+ * Pure hierarchical in-app back coordinator (back-only, never exits the app):
+ * 1. Block navigation while a save mutation is busy
+ * 2. Close topmost modal/dialog if any
+ * 3. Leave active conversation back to home list
+ * 4. Step back inside mobile workspace (character detail -> contacts, secondary tab -> contacts)
+ * 5. At root home, stay inside the app (never call history.back() to exit)
  */
-export function createMobileBackCoordinator(windowMs = DOUBLE_BACK_EXIT_WINDOW_MS) {
-  let exitArmedUntil = 0;
-
+export function createMobileBackCoordinator() {
   return {
-    handlePopState(ctx: MobileBackContext, now = Date.now()): MobileBackOutcome {
-      if (ctx.closeTopModal()) {
-        exitArmedUntil = 0;
-        return { action: 'modal-closed', repushSentinel: true };
-      }
+    handlePopState(ctx: MobileBackContext): MobileBackOutcome {
       if (ctx.isBusy?.()) {
-        exitArmedUntil = 0;
         return { action: 'busy-blocked', repushSentinel: true };
       }
+      if (ctx.closeTopModal()) {
+        return { action: 'modal-closed', repushSentinel: true };
+      }
       if (ctx.leaveActiveChat()) {
-        exitArmedUntil = 0;
         return { action: 'chat-left', repushSentinel: true };
       }
       if (ctx.stepMobileWorkspaceBack()) {
-        exitArmedUntil = 0;
         return { action: 'workspace-step-back', repushSentinel: true };
       }
-      if (now < exitArmedUntil) {
-        exitArmedUntil = 0;
-        return { action: 'exit', repushSentinel: false };
-      }
-      exitArmedUntil = now + windowMs;
-      return { action: 'arm-exit', repushSentinel: true, message: '再滑一次退出应用' };
-    },
-    reset() {
-      exitArmedUntil = 0;
-    },
-    isExitArmed(now = Date.now()): boolean {
-      return now < exitArmedUntil;
+      return { action: 'stay-home', repushSentinel: true };
     },
   };
 }
 
-export function pushBackGuardSentinel(win: Window | undefined = typeof window !== 'undefined' ? window : undefined): boolean {
+export function pushBackGuardSentinel(
+  win: Window | undefined = typeof window !== 'undefined' ? window : undefined,
+  options?: { force?: boolean; seq?: number },
+): boolean {
   if (!win?.history?.pushState) return false;
   try {
     const current = (win.history.state && typeof win.history.state === 'object') ? win.history.state : {};
-    if ((current as Record<string, unknown>)[BACK_GUARD_STATE_KEY] === true) return false;
-    win.history.pushState({ ...current, [BACK_GUARD_STATE_KEY]: true }, '', win.location.href);
+    if (!options?.force && (current as Record<string, unknown>)[BACK_GUARD_STATE_KEY] === true) return false;
+    const nextState: Record<string, unknown> = {
+      ...(current as Record<string, unknown>),
+      [BACK_GUARD_STATE_KEY]: true,
+    };
+    if (options?.seq !== undefined) {
+      nextState[BACK_GUARD_SEQ_KEY] = options.seq;
+    }
+    win.history.pushState(nextState, '', win.location.href);
     return true;
   } catch {
     return false;
@@ -80,6 +74,12 @@ export interface MobileBackGuardWindowLike {
     back: () => void;
   };
   location: { href: string };
+  navigator?: {
+    userActivation?: {
+      hasBeenActive: boolean;
+      isActive: boolean;
+    };
+  };
   addEventListener: (
     type: string,
     listener: EventListenerOrEventListenerObject,
@@ -88,59 +88,76 @@ export interface MobileBackGuardWindowLike {
   removeEventListener: (
     type: string,
     listener: EventListenerOrEventListenerObject,
-    options?: boolean | EventListenerOptions,
+    options?: boolean | AddEventListenerOptions,
   ) => void;
 }
 
 export interface InstallMobileBackGuardOptions {
-  windowMs?: number;
+  maxActivatedDepth?: number;
   getContext: () => MobileBackContext;
   onOutcome?: (outcome: MobileBackOutcome) => void;
-  onExit?: () => void;
   now?: () => number;
 }
 
 /**
- * Installs the single-sentinel WeChat-style back guard on a window-like host.
- * - Re-arms the sentinel on the first user gesture (for mobile browsers that ignore pushState prior to user activation).
- * - Prevents popstate re-entry once double-back exit triggers by setting `exiting = true` and detaching the popstate listener before calling `history.back()`.
+ * Installs a back-only mobile navigation guard that works safely with Chromium's
+ * History Manipulation Intervention:
+ * - Never poisons Entry 0 by pushing before user activation when `navigator.userActivation` is present and inactive.
+ * - On real activation-triggering user gestures (`touchend`, `pointerup`, `click`, `keydown`), builds a
+ *   small bounded cushion (up to `maxActivatedDepth`, default 3) of genuine user-activated history entries
+ *   so Android left/right edge-back swipes are never skipped by Chrome.
+ * - On `popstate`, only performs in-app back navigation and NEVER calls `history.back()` to exit the app.
  */
 export function installMobileBackGuard(
   win: MobileBackGuardWindowLike | undefined,
   options: InstallMobileBackGuardOptions,
 ): () => void {
   if (!win) return () => {};
-  const coordinator = createMobileBackCoordinator(options.windowMs ?? DOUBLE_BACK_EXIT_WINDOW_MS);
+  const coordinator = createMobileBackCoordinator();
+  const maxDepth = Math.max(1, options.maxActivatedDepth ?? MAX_ACTIVATED_GUARD_DEPTH);
   const getNow = options.now ?? (() => Date.now());
-  let exiting = false;
+  let activatedDepth = 0;
+  let seq = 0;
+  let lastArmedAt = -Infinity;
 
-  pushBackGuardSentinel(win as unknown as Window);
+  const userActivation = win.navigator?.userActivation;
+  if (!userActivation || userActivation.hasBeenActive) {
+    if (pushBackGuardSentinel(win as unknown as Window, { force: false, seq: ++seq })) {
+      if (userActivation?.isActive) activatedDepth = 1;
+    }
+  }
 
-  const armSentinelOnGesture = () => {
-    if (!exiting) pushBackGuardSentinel(win as unknown as Window);
+  const armOnUserGesture = () => {
+    const ua = win.navigator?.userActivation;
+    if (ua && !ua.isActive) return;
+    if (activatedDepth >= maxDepth) return;
+    const now = getNow();
+    if (now - lastArmedAt < GESTURE_ARM_COOLDOWN_MS) return;
+    if (pushBackGuardSentinel(win as unknown as Window, { force: true, seq: ++seq })) {
+      activatedDepth += 1;
+      lastArmedAt = now;
+    }
   };
-  win.addEventListener('pointerdown', armSentinelOnGesture, { once: true, passive: true });
+
+  const gestureEvents = ['touchend', 'pointerup', 'click', 'keydown'] as const;
+  for (const evt of gestureEvents) {
+    win.addEventListener(evt, armOnUserGesture, { capture: true, passive: true });
+  }
 
   const onPopState = () => {
-    if (exiting) return;
-    const outcome = coordinator.handlePopState(options.getContext(), getNow());
-    if (outcome.repushSentinel) {
-      pushBackGuardSentinel(win as unknown as Window);
-    }
-    if (outcome.action === 'exit') {
-      exiting = true;
-      win.removeEventListener('popstate', onPopState);
-      options.onExit?.();
-      win.history.back();
-      return;
+    activatedDepth = Math.max(0, activatedDepth - 1);
+    const outcome = coordinator.handlePopState(options.getContext());
+    if (outcome.repushSentinel && activatedDepth === 0) {
+      pushBackGuardSentinel(win as unknown as Window, { force: true, seq: ++seq });
     }
     options.onOutcome?.(outcome);
   };
 
   win.addEventListener('popstate', onPopState);
   return () => {
-    win.removeEventListener('pointerdown', armSentinelOnGesture);
+    for (const evt of gestureEvents) {
+      win.removeEventListener(evt, armOnUserGesture, { capture: true });
+    }
     win.removeEventListener('popstate', onPopState);
   };
 }
-
