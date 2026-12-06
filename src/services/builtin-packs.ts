@@ -267,6 +267,7 @@ function planSingleBuiltinPackInstall(
   coreTemplates: CoreTemplate[],
   pack: BuiltinCharacterPackDefinition,
   defaultPersona?: Persona,
+  analysisDeviceId?: string,
 ): {
   writes: RecordEntity[];
   nextLibrary: PresetLibrary;
@@ -339,7 +340,7 @@ function planSingleBuiltinPackInstall(
     charRecord,
     pack.mainSessionTitle,
     charRecord.scenario || '',
-    { defaultCoreConfig },
+    { defaultCoreConfig, analysisDeviceId },
   );
   charRecord = plannedMain.character;
 
@@ -560,11 +561,12 @@ async function syncBuiltinAssetsAtomically(
   repository: Repository,
   mode: 'boot' | 'restore',
 ): Promise<BuiltinPackInstallResult> {
-  const [seedState, presetEditor, workshopLibraryState, coreTemplatesState] = await Promise.all([
+  const [seedState, presetEditor, workshopLibraryState, coreTemplatesState, deviceId] = await Promise.all([
     repository.settingState<unknown>(BUILTIN_PACKS_SEEDED_KEY),
     loadLibraryEditor(repository),
     repository.settingState<unknown>(WORKSHOP_LIBRARY_KEY),
     repository.settingState<unknown>(USER_CORE_TEMPLATES_KEY),
+    repository.deviceId(),
   ]);
 
   const initialSeedMap = asSeedMap(seedState.value);
@@ -654,6 +656,7 @@ async function syncBuiltinAssetsAtomically(
             workingCoreTemplates,
             pack,
             defaultPersona,
+            deviceId,
           );
           workingLibrary = planned.nextLibrary;
           if (planned.presetLibraryChanged) presetLibraryChanged = true;

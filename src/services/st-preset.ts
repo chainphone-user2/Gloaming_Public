@@ -37,6 +37,7 @@ export function validateBlock(block:PromptBlock){
  if(block.injectionTrigger!==undefined&&(!Array.isArray(block.injectionTrigger)||block.injectionTrigger.some(x=>typeof x!=='string'||!x.trim())))throw Error('生成类型必须为非空字符串列表。');
  for(const key of ['forbidOverrides','systemPrompt'] as const)if(block[key]!==undefined&&typeof block[key]!=='boolean')throw Error('覆盖或内置标记必须为布尔值。');
  if(block.sourceIdentifier!==undefined&&(typeof block.sourceIdentifier!=='string'||!block.sourceIdentifier.trim()))throw Error('ST 标识不能为空。');
+ if(block.conditionalOverlayId!==undefined&&(typeof block.conditionalOverlayId!=='string'||!block.conditionalOverlayId.trim()))throw Error('条件覆层标识不能为空。');
  if(block.marker!==undefined&&typeof block.marker!=='string')throw Error('动态入口必须为字符串。');
  if(block.template!==undefined&&typeof block.template!=='boolean')throw Error('历史模板执行标记必须为布尔值。');
  if(block.marker&&block.template)throw Error('动态入口请在资料模板来源中选择，不能执行入口原文。');
@@ -80,6 +81,7 @@ export function importSTPreset(raw:unknown,fileName?:string,orderId?:string):Pro
   if(p.marker&&!stMarkers.includes(p.identifier))warnings.push(`${p.name??p.identifier}：外部动态入口尚无数据提供方，保留入口与开关，暂不产生内容。`);
   const block:PromptBlock={id:newId(),sourceIdentifier:p.identifier,name:p.name??p.identifier,content:p.content??'',marker:p.marker?p.identifier:undefined,role:['system','user','assistant'].includes(p.role)?p.role:'system',enabled:entry.enabled,position:'before',injectionPosition:[0,1].includes(p.injection_position)?p.injection_position:0,injectionDepth:p.injection_depth??4,injectionOrder:p.injection_order??100,injectionTrigger:p.injection_trigger??[],forbidOverrides:p.forbid_overrides??false,systemPrompt:p.system_prompt??false,stData:structuredClone(p),unsupported:reasons.join('；')||undefined};
   if(p.extensions?.narrative_workbench_template!==undefined){const own=p.extensions.narrative_workbench_template;if(!object(own)||own.version!==1||typeof own.enabled!=='boolean')throw Error('历史模板来源配置无效');block.template=own.enabled;}
+  if(typeof p.extensions?.narrative_workbench_conditional_overlay==='string'&&p.extensions.narrative_workbench_conditional_overlay.trim()){block.conditionalOverlayId=p.extensions.narrative_workbench_conditional_overlay.trim();}
   validateBlock(block);if(block.unsupported)warnings.push(`${block.name}：${block.unsupported}；开关保留，但不会发送此段。`);return block;
  });
  const preset:PromptPreset={version:1,format:'st',name:typeof data.name==='string'&&data.name.trim()?data.name:fileName?.replace(/\.json$/i,'')||'导入的 ST 预设',blocks,sourceData:structuredClone(raw),selectedOrderId:selected,warnings};
@@ -104,9 +106,10 @@ export function exportSTPreset(preset:PromptPreset):JsonObject {
   // Only built-in identifiers (`main`, `nsfw`, `jailbreak`, `enhanceDefinitions`) and markers may set `system_prompt: true`.
   const isSystemPrompt=block.marker?true:(stBuiltinSystemIds.has(identifier)?(block.systemPrompt??true):false);
   const prompt:JsonObject={...block.stData,identifier,name:block.name,role:block.role??'system',content:block.content,marker:!!block.marker,system_prompt:isSystemPrompt,injection_position:block.injectionPosition??(block.position==='after'?1:0),injection_depth:block.injectionPosition===undefined&&block.position==='after'?0:block.injectionDepth??4,injection_order:block.injectionOrder??100,injection_trigger:block.injectionTrigger??[],forbid_overrides:block.forbidOverrides??false};
-  const ownExtensions={...prompt.extensions};delete ownExtensions.narrative_workbench_template;
+  const ownExtensions={...prompt.extensions};delete ownExtensions.narrative_workbench_template;delete ownExtensions.narrative_workbench_conditional_overlay;
   if(block.template!==undefined)ownExtensions.narrative_workbench_template={version:1,enabled:block.template};
-  if(object(prompt.extensions)||block.template!==undefined)prompt.extensions=ownExtensions;
+  if(block.conditionalOverlayId?.trim())ownExtensions.narrative_workbench_conditional_overlay=block.conditionalOverlayId.trim();
+  if(object(prompt.extensions)||block.template!==undefined||block.conditionalOverlayId!==undefined)prompt.extensions=ownExtensions;
   return prompt;
  });
  const choices=stOrderChoices(source);

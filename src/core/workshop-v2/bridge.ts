@@ -156,7 +156,7 @@ export function bridgeStylePackToWorkshopStylePack(style: StylePack): WorkshopSt
     },
   ];
 
-  // 条件覆层默认以关闭状态保存，保留触发条件与步长锁元数据（二期运行时按需挂载；一期亦可手动切换启用）
+  // 条件覆层默认以关闭状态保存，保留 conditionalOverlayId 元数据：运行时随心理状态机 styleOverlayId 自动按需挂载，亦可手动勾选常开
   for (const [overlayId, overlay] of Object.entries(style.conditionalOverlays ?? {})) {
     blocks.push({
       name: `条件覆层 · ${overlayId}`,
@@ -165,6 +165,7 @@ export function bridgeStylePackToWorkshopStylePack(style: StylePack): WorkshopSt
       enabled: false,
       injectionPosition: 1,
       injectionDepth: 0,
+      conditionalOverlayId: overlayId,
     });
   }
 

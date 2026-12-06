@@ -11,7 +11,7 @@ import {
 import { isDataImageUri, storeDataUrlAsBlob } from './blob-store';
 import { embeddedWorld } from './card-world';
 import { bookOrigin, exportOrigin } from './memory/book-provenance';
-import { buildModularPreset } from '../core/modular-preset';
+import { buildDirectorBasePreset, buildModularPreset, isModularManagedIdentifier } from '../core/modular-preset';
 import {
   buildCharacterPolishSystemPrompt,
   buildCharacterPolishUserPrompt,
@@ -27,6 +27,7 @@ import {
   validateWorkshopAsset,
   type WorkshopAssetKind,
   type WorkshopCharacterBundleDraft,
+  type WorkshopStylePackBlock,
   type WorkshopStylePackDraft,
   type WorkshopValidationResult,
   type WorkshopWorldBookDraft,
@@ -34,10 +35,11 @@ import {
 import type { Repository } from '../data/repository';
 import { createInitialState, normalizeCoreConfig, type CoreConfig } from '../psychology-core';
 import { callAssistantModel, type AssistantGenerateFn } from './assistant-provider';
-import { loadLibraryEditor, saveLibrary, type PresetLibrary, type PromptPreset } from './preset';
+import { loadLibrary, loadLibraryEditor, saveLibrary, type PresetLibrary, type PromptPreset } from './preset';
 import { validatePreset } from './st-preset';
 import type { ChatTurn } from './provider';
 import { applySessionCoreToRecord, saveSessionCore } from './psychology/core-adapter';
+import { createDefaultEnabledArc } from './arc/state';
 import type { CardDraft } from './character-card';
 import {
   bridgeBundleToCharacterDraft,
@@ -771,7 +773,7 @@ export function planWorkshopMainSessionRecord(
   character: Character,
   title: string,
   background: string,
-  options?: { defaultCoreConfig?: CoreConfig },
+  options?: { defaultCoreConfig?: CoreConfig; analysisDeviceId?: string },
 ): {
   character: Character;
   mainSession: Session;
@@ -801,6 +803,7 @@ export function planWorkshopMainSessionRecord(
     summaryEvery: 20,
     autoMemory: false,
     mainlineEpoch: epoch,
+    ...(character.cardRole !== 'bard' ? { arc: createDefaultEnabledArc(options?.analysisDeviceId) } : {}),
     ...(inheritedCore ? { characterStateConfig: inheritedCore, characterState: createInitialState(inheritedCore) } : {}),
   };
   const updatedCharacter: Character = {
@@ -857,7 +860,16 @@ export interface ImportedWorkshopV2Result {
 }
 
 export function buildBridgedDraftsFromPackage(pkg: CompiledWorkshopV2Package) {
-  const charBundle = bridgeBundleToCharacterDraft(pkg.bundle);
+  const rawCharBundle = bridgeBundleToCharacterDraft(pkg.bundle);
+  const charBundle: WorkshopCharacterBundleDraft = pkg.narrativeMode === 'director'
+    ? {
+        ...rawCharBundle,
+        character: {
+          ...rawCharBundle.character,
+          cardRole: 'director',
+        },
+      }
+    : rawCharBundle;
   const worldBook = bridgeLoreFactsToWorldBook(pkg.bundle);
   const psychologyJson = bridgeFsmToPsychologyJson(pkg.fsm, pkg.bundle.name);
   const stylePack = bridgeStylePackToWorkshopStylePack(pkg.style);
@@ -874,10 +886,11 @@ function buildWorkshopV2LibraryEntries(
   bridged: ReturnType<typeof buildBridgedDraftsFromPackage>,
   overwriteByName: boolean,
 ): WorkshopLibraryBatchEntry[] {
+  const isDirector = pkg.narrativeMode === 'director';
   const entries: WorkshopLibraryBatchEntry[] = [
     {
       kind: 'character',
-      name: `${pkg.bundle.name} · 标准包`,
+      name: `${pkg.bundle.name} · ${isDirector ? '导演卡包' : '标准包'}`,
       overwriteByName,
       payloadJson: JSON.stringify(
         {
@@ -980,6 +993,7 @@ export async function importCompiledWorkshopV2Package(
     prepareWorkshopLibraryBatch([], libraryEntries);
   }
 
+  const deviceId = await repository.deviceId();
   const presetEditor = shouldOverlayPreset ? await loadLibraryEditor(repository) : undefined;
   const libraryState = shouldSaveLibrary
     ? await repository.settingState<unknown>(WORKSHOP_LIBRARY_KEY)
@@ -1011,6 +1025,8 @@ export async function importCompiledWorkshopV2Package(
   let nextPresetLibrary: PresetLibrary | undefined;
   let nextWorkshopLibrary: WorkshopLibraryItem[] | undefined;
 
+  const isDirector = pkg.narrativeMode === 'director';
+
   await repository.command(
     records => {
       const plannedBundle = planWorkshopCharacterBundleRecords(
@@ -1019,7 +1035,7 @@ export async function importCompiledWorkshopV2Package(
           ...bridged.charBundle,
           character: {
             ...bridged.charBundle.character,
-            cardRole: 'standard',
+            cardRole: isDirector ? 'director' : 'standard',
             ...(defaultCoreConfig ? { defaultCoreConfig } : {}),
           },
         },
@@ -1033,12 +1049,14 @@ export async function importCompiledWorkshopV2Package(
       const writes: RecordEntity[] = [...plannedBundle.otherWrites];
 
       if (presetEditor) {
+        const presetTitle = `${charRecord.name} · ${isDirector ? '导演专属预设' : '专属预设'}`;
         const plannedPreset = planBoundPresetForCharacter(
           presetEditor.library,
           charRecord.name,
           bridged.stylePack,
           {
-            presetName: `${charRecord.name} · 专属预设`,
+            ...(isDirector ? { basePreset: buildDirectorBasePreset(presetTitle) } : {}),
+            presetName: presetTitle,
             overwritePresetId: charRecord.presetId ?? undefined,
           },
         );
@@ -1054,9 +1072,9 @@ export async function importCompiledWorkshopV2Package(
         const plannedMain = planWorkshopMainSessionRecord(
           records,
           charRecord,
-          `${charRecord.name} · 主线`,
+          `${charRecord.name} · ${isDirector ? '故事主线' : '主线'}`,
           charRecord.scenario || '',
-          { defaultCoreConfig },
+          { defaultCoreConfig, analysisDeviceId: deviceId },
         );
         charRecord = plannedMain.character;
         mainSessionId = plannedMain.mainSession.id;
@@ -1129,5 +1147,268 @@ export async function importCompiledWorkshopV2Package(
     styleOverlayResult,
     psychologyAppliedToSessionId,
     libraryItems,
+  };
+}
+
+export interface LoadedWorkshopPackage {
+  characterId: string;
+  characterName: string;
+  cardRole: 'standard' | 'bard' | 'director';
+  characterJson: string;
+  characterDraftText: string;
+  worldbookJson?: string;
+  worldbookTitle?: string;
+  psychologyJson?: string;
+  psychologySourceLabel?: string;
+  presetJson?: string;
+  presetName?: string;
+  notes: string[];
+}
+
+export function coreConfigToSchemaV31(config: CoreConfig, fallbackCharacterName = '角色'): Record<string, unknown> {
+  const normalized = normalizeCoreConfig(config, fallbackCharacterName);
+  const bondField = normalized.fields.find(f => f.key === 'bond');
+  const numericFields = normalized.fields
+    .filter(f => f.kind === 'number' && f.group !== 'intimacy')
+    .map(f => ({
+      key: f.key,
+      label: f.label,
+      min: f.min ?? 0,
+      max: f.max ?? 100,
+      initial: typeof f.default === 'number' ? f.default : 50,
+      maxDelta: f.maxDelta ?? 10,
+      ...(f.decay ? { decay: f.decay } : {}),
+      ...(f.policy && f.policy !== 'auto' ? { policy: f.policy } : {}),
+      note: f.description || '',
+    }));
+
+  const intimacyFields: Record<string, unknown> = {};
+  for (const f of normalized.fields.filter(item => item.kind === 'number' && item.group === 'intimacy')) {
+    intimacyFields[f.key] = {
+      label: f.label,
+      min: f.min ?? 0,
+      max: f.max ?? 100,
+      initial: typeof f.default === 'number' ? f.default : 0,
+      maxDelta: f.maxDelta ?? 10,
+      ...(f.decay ? { decay: f.decay } : {}),
+      ...(f.policy && f.policy !== 'auto' ? { policy: f.policy } : {}),
+      note: f.description || '',
+    };
+  }
+
+  return {
+    schemaVersion: '3.1',
+    characterName: normalized.characterName || fallbackCharacterName,
+    mode: normalized.mode,
+    maxActiveDirectives: normalized.maxActiveDirectives ?? 4,
+    staticProfile: { ...normalized.profile },
+    numericFields,
+    ...(Object.keys(intimacyFields).length ? { intimacyFields } : {}),
+    bondTagProgression: {
+      initialTag: bondField?.tag?.default ?? '初识观望',
+      cooldownTurns: normalized.tagCooldownTurns ?? 5,
+    },
+    flags: (normalized.flags ?? []).map(flag => ({
+      key: flag.key,
+      label: flag.label,
+      initial: flag.default,
+      policy: flag.policy,
+      ...(flag.triggerHint ? { triggerHint: flag.triggerHint } : {}),
+    })),
+    stressRules: normalized.rules.map(rule => ({
+      id: rule.id,
+      name: rule.label,
+      field: rule.field,
+      direction: rule.direction,
+      enter: rule.enter,
+      exit: rule.exit,
+      directive: rule.instruction,
+      enabled: rule.enabled,
+      ...(rule.enterAll?.length ? { enterAll: rule.enterAll } : {}),
+      ...(rule.exitAny?.length ? { exitAny: rule.exitAny } : {}),
+      ...(rule.group ? { group: rule.group } : {}),
+      ...(rule.priority !== undefined ? { priority: rule.priority } : {}),
+      ...(rule.styleOverlayId ? { styleOverlayId: rule.styleOverlayId } : {}),
+    })),
+  };
+}
+
+/** 从工作区只读提取已有角色卡的四件套（人物卡 + 绑定世界书 + 心理矩阵 + 绑定预设中的自定义风格图层）用于工坊定向修改 */
+export async function loadExistingCharacterPackageForWorkshop(
+  repository: Repository,
+  characterId: string,
+): Promise<LoadedWorkshopPackage> {
+  const [records, presetLibrary] = await Promise.all([
+    repository.list(),
+    loadLibrary(repository),
+  ]);
+
+  const character = records.find(
+    (r): r is Character => r.kind === 'character' && !r.deletedAt && r.id === characterId,
+  );
+  if (!character) {
+    throw Error('所选人物卡不存在或已删除。');
+  }
+
+  const notes: string[] = [];
+  const cardRole = character.cardRole ?? 'standard';
+
+  // 1. Bound writable world book (if any)
+  let worldbookDraft: WorkshopWorldBookDraft | undefined;
+  let worldbookJson: string | undefined;
+  let worldbookTitle: string | undefined;
+  const writableBook = findWritableCharacterWorldBook(records, character);
+  if (writableBook) {
+    const entries = records.filter(
+      (r): r is WorldEntry =>
+        r.kind === 'worldEntry' &&
+        !r.deletedAt &&
+        r.bookId === writableBook.id &&
+        !r.arcCompletionId &&
+        !exportOrigin(r),
+    );
+    if (entries.length > 0) {
+      worldbookTitle = writableBook.title;
+      worldbookDraft = {
+        title: writableBook.title,
+        entries: entries.map(e => ({
+          title: e.title,
+          content: e.content,
+          category: e.category,
+          mode: e.mode ?? 'keyword',
+          keywords: [...(e.keywords ?? [])],
+          ...(e.secondaryKeywords?.length
+            ? { secondaryKeywords: [...e.secondaryKeywords], selectiveLogic: e.selectiveLogic ?? 0 }
+            : {}),
+          ...(e.scanDepth !== undefined ? { scanDepth: e.scanDepth } : {}),
+          ...(e.group ? { group: e.group } : {}),
+          placement: e.placement ?? 'before',
+          ...(e.placement === 'depth' ? { depth: e.depth ?? 4, depthRole: e.depthRole ?? 'system' } : {}),
+          priority: e.priority ?? 10,
+          enabled: e.enabled,
+        })),
+      };
+      worldbookJson = JSON.stringify(worldbookDraft, null, 2);
+    } else {
+      notes.push(`已找到世界书「${writableBook.title}」，但暂无可编辑条目`);
+    }
+  } else {
+    notes.push('该人物未绑定可编辑世界书');
+  }
+
+  // 2. Character bundle JSON + readable draft text
+  const characterPayload: Record<string, unknown> = {
+    name: character.name,
+    description: character.description,
+    personality: character.personality ?? '',
+    scenario: character.scenario ?? '',
+    first_mes: character.firstMessage ?? '',
+    mes_example: character.exampleDialogue ?? '',
+    creator_notes: character.creatorNotes ?? '',
+    tags: [...(character.tags ?? [])],
+    ...(cardRole !== 'standard'
+      ? {
+          cardRole,
+          extensions: { narrative_workbench_card_role: cardRole },
+        }
+      : {}),
+  };
+  const characterJson = JSON.stringify(
+    {
+      character: characterPayload,
+      ...(worldbookDraft ? { worldbook: worldbookDraft } : {}),
+    },
+    null,
+    2,
+  );
+  const characterDraftText = [
+    `姓名-${character.name}`,
+    cardRole === 'director'
+      ? '模式-导演卡（第三方 · 男女主/群像全剧情）'
+      : cardRole === 'bard'
+        ? '模式-游吟诗人卡'
+        : '',
+    `外貌与人物描述-\n${character.description || '（未填写）'}`,
+    `性格-\n${character.personality || '（未填写）'}`,
+    `默认背景-\n${character.scenario || '（未填写）'}`,
+    character.exampleDialogue ? `对话示例-\n${character.exampleDialogue}` : '',
+    character.creatorNotes ? `创作备注-\n${character.creatorNotes}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  // 3. Psychology CoreConfig (main session -> latest single-char session -> character.defaultCoreConfig)
+  let psychologyJson: string | undefined;
+  let psychologySourceLabel: string | undefined;
+  const charSessions = records
+    .filter(
+      (r): r is Session =>
+        r.kind === 'session' && !r.deletedAt && r.characterId === character.id && Boolean(r.characterStateConfig),
+    )
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const mainSession = character.mainSessionId
+    ? charSessions.find(s => s.id === character.mainSessionId)
+    : undefined;
+  const sessionCore = mainSession?.characterStateConfig ?? charSessions[0]?.characterStateConfig;
+  const resolvedCore = sessionCore ?? character.defaultCoreConfig;
+  if (resolvedCore) {
+    const v31 = coreConfigToSchemaV31(resolvedCore, character.name);
+    psychologyJson = JSON.stringify(v31, null, 2);
+    psychologySourceLabel = mainSession
+      ? `主线会话「${mainSession.title}」`
+      : charSessions[0]
+        ? `会话「${charSessions[0].title}」`
+        : '人物卡默认心理矩阵';
+  } else {
+    notes.push('该人物暂未配置心理状态机');
+  }
+
+  // 4. Bound preset's custom StylePack blocks (excluding managed base blocks, systemPrompt & markers)
+  let presetJson: string | undefined;
+  let presetName: string | undefined;
+  const boundPresetItem = character.presetId
+    ? presetLibrary.items.find(item => item.id === character.presetId)
+    : undefined;
+  if (boundPresetItem) {
+    const customBlocks: WorkshopStylePackBlock[] = boundPresetItem.preset.blocks
+      .filter(b => !b.marker && !b.systemPrompt && !isModularManagedIdentifier(b.sourceIdentifier) && b.content.trim().length > 0)
+      .map(b => ({
+        name: b.name.trim() || '未命名风格段',
+        content: b.content,
+        role: b.role ?? 'system',
+        enabled: b.enabled,
+        injectionPosition: b.injectionPosition === 1 ? 1 : 0,
+        ...(b.injectionPosition === 1 ? { injectionDepth: b.injectionDepth ?? 0 } : {}),
+        ...(b.conditionalOverlayId ? { conditionalOverlayId: b.conditionalOverlayId } : {}),
+      }));
+    if (customBlocks.length > 0) {
+      presetName = boundPresetItem.preset.name;
+      const packDraft: WorkshopStylePackDraft = {
+        kind: 'stylePack',
+        name: `${character.name} · 风格包`,
+        description: `提取自专属预设「${boundPresetItem.preset.name}」（共 ${customBlocks.length} 个风格/条件覆层段落，不含底座）`,
+        blocks: customBlocks,
+      };
+      presetJson = JSON.stringify(packDraft, null, 2);
+    } else {
+      notes.push(`绑定预设「${boundPresetItem.preset.name}」中没有自定义风格/覆层段落`);
+    }
+  } else {
+    notes.push('该人物未绑定专属预设（仅跟随全局预设）');
+  }
+
+  return {
+    characterId: character.id,
+    characterName: character.name,
+    cardRole,
+    characterJson,
+    characterDraftText,
+    worldbookJson,
+    worldbookTitle,
+    psychologyJson,
+    psychologySourceLabel,
+    presetJson,
+    presetName,
+    notes,
   };
 }

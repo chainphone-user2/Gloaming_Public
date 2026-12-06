@@ -45,6 +45,7 @@ export interface WorkshopStylePackBlock {
   enabled: boolean;
   injectionPosition: 0 | 1;
   injectionDepth?: number;
+  conditionalOverlayId?: string;
 }
 
 export interface WorkshopStylePackDraft {
@@ -330,6 +331,18 @@ export function isWorkshopStylePackDraft(value: unknown): value is WorkshopStyle
   );
 }
 
+const CONDITIONAL_OVERLAY_NAME_RE = /^条件覆层\s*[·:：]\s*([a-zA-Z0-9_-]+)/;
+
+export function resolveBlockConditionalOverlayId(
+  block: { conditionalOverlayId?: string; name?: string },
+): string | undefined {
+  const explicit = typeof block.conditionalOverlayId === 'string' ? block.conditionalOverlayId.trim() : '';
+  if (explicit) return explicit;
+  const name = typeof block.name === 'string' ? block.name.trim() : '';
+  const matched = name.match(CONDITIONAL_OVERLAY_NAME_RE);
+  return matched?.[1]?.trim() || undefined;
+}
+
 export function validateWorkshopStylePack(rawInput: unknown): WorkshopValidationResult<WorkshopStylePackDraft> {
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -351,9 +364,23 @@ export function validateWorkshopStylePack(rawInput: unknown): WorkshopValidation
   if (!obj) {
     return { ok: false, kind: 'preset', summary: '根节点必须是 JSON 对象', errors: ['期望对象 {}'], warnings: [] };
   }
-  const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+
+  const v2BaseStyle = asObject(obj.baseStyle);
+  const v2Overlays = asObject(obj.conditionalOverlays);
+  const isRawV2StylePack = obj.customBlocks === undefined && obj.blocks === undefined && Boolean(v2BaseStyle || v2Overlays);
+
+  const name =
+    (typeof obj.name === 'string' && obj.name.trim()) ||
+    (isRawV2StylePack && typeof obj.stylePackName === 'string' && obj.stylePackName.trim()) ||
+    (isRawV2StylePack && typeof obj.stylePackId === 'string' && obj.stylePackId.trim()) ||
+    '';
   if (!name) errors.push('风格包缺少有效名称 name。');
-  const description = typeof obj.description === 'string' && obj.description.trim() ? obj.description.trim() : undefined;
+  const description =
+    typeof obj.description === 'string' && obj.description.trim()
+      ? obj.description.trim()
+      : isRawV2StylePack
+        ? `双层风格包（常驻层洁净，含 ${Object.keys(v2Overlays ?? {}).length} 个按需条件覆层）`
+        : undefined;
 
   if (
     obj.modelPatch !== undefined ||
@@ -364,45 +391,94 @@ export function validateWorkshopStylePack(rawInput: unknown): WorkshopValidation
     warnings.push('风格包为无基底独立图层，已自动忽略基底开关字段（叠加时保留目标基底预设原有配置）。');
   }
 
-  const rawBlocks = obj.customBlocks ?? obj.blocks ?? [];
-  if (!Array.isArray(rawBlocks)) errors.push('customBlocks 必须为数组。');
-
   const normalizedBlocks: WorkshopStylePackBlock[] = [];
   let strippedBaseCount = 0;
-  if (Array.isArray(rawBlocks)) {
-    rawBlocks.forEach((item, index) => {
-      const b = asObject(item);
-      if (!b) {
-        errors.push(`第 ${index + 1} 个风格段落不是对象。`);
-        return;
-      }
-      // When migrating a legacy full PromptPreset into a style pack, skip marker and all modular managed base blocks
-      const sourceIdentifier = typeof b.sourceIdentifier === 'string' ? b.sourceIdentifier : undefined;
-      if (b.marker || isModularManagedIdentifier(sourceIdentifier)) {
-        strippedBaseCount++;
-        return;
-      }
-      const bName = typeof b.name === 'string' && b.name.trim() ? b.name.trim() : `风格段落 ${normalizedBlocks.length + 1}`;
-      const content = typeof b.content === 'string' ? b.content : '';
-      const role: 'system' | 'user' | 'assistant' =
-        b.role === 'user' || b.role === 'assistant' ? b.role : 'system';
-      const enabled = b.enabled !== false;
-      const injectionPosition: 0 | 1 = b.injectionPosition === 1 ? 1 : 0;
-      const injectionDepth =
-        injectionPosition === 1
-          ? typeof b.injectionDepth === 'number' && Number.isFinite(b.injectionDepth)
-            ? Math.max(0, Math.floor(b.injectionDepth))
-            : 4
-          : undefined;
+
+  if (isRawV2StylePack) {
+    const pushIfText = (bName: string, text: unknown, extra?: Partial<WorkshopStylePackBlock>) => {
+      if (typeof text !== 'string' || !text.trim()) return;
       normalizedBlocks.push({
         name: bName,
-        content,
-        role,
-        enabled,
-        injectionPosition,
-        ...(injectionDepth !== undefined ? { injectionDepth } : {}),
+        content: text.trim(),
+        role: 'system',
+        enabled: true,
+        injectionPosition: 0,
+        ...extra,
       });
+    };
+    pushIfText('核心基调与冲突优先级（Soul & Priority）', v2BaseStyle?.soulAndPriority);
+    pushIfText('常态叙事与对话色谱（Craft & Spectrum）', v2BaseStyle?.craftAndSpectrum);
+    pushIfText('弹性节奏规则（Pacing Rules）', v2BaseStyle?.pacingRules);
+
+    if (v2Overlays) {
+      for (const [overlayId, rawOv] of Object.entries(v2Overlays)) {
+        const cleanId = overlayId.trim();
+        const ov = asObject(rawOv);
+        if (!cleanId || !ov) continue;
+        const ovContent = typeof ov.content === 'string' ? ov.content.trim() : '';
+        if (!ovContent) continue;
+        const triggerCondition = typeof ov.triggerCondition === 'string' ? ov.triggerCondition.trim() : '';
+        normalizedBlocks.push({
+          name: `条件覆层 · ${cleanId}`,
+          content: triggerCondition ? `【触发条件：${triggerCondition}】\n${ovContent}` : ovContent,
+          role: 'system',
+          enabled: false,
+          injectionPosition: 1,
+          injectionDepth: 0,
+          conditionalOverlayId: cleanId,
+        });
+      }
+    }
+
+    pushIfText('Depth 0 极简尾部锚点', obj.depth0Cue, {
+      enabled: true,
+      injectionPosition: 1,
+      injectionDepth: 0,
     });
+  } else {
+    const rawBlocks = obj.customBlocks ?? obj.blocks ?? [];
+    if (!Array.isArray(rawBlocks)) errors.push('customBlocks 必须为数组。');
+
+    if (Array.isArray(rawBlocks)) {
+      rawBlocks.forEach((item, index) => {
+        const b = asObject(item);
+        if (!b) {
+          errors.push(`第 ${index + 1} 个风格段落不是对象。`);
+          return;
+        }
+        // When migrating a legacy full PromptPreset into a style pack, skip marker and all modular managed base blocks
+        const sourceIdentifier = typeof b.sourceIdentifier === 'string' ? b.sourceIdentifier : undefined;
+        if (b.marker || isModularManagedIdentifier(sourceIdentifier)) {
+          strippedBaseCount++;
+          return;
+        }
+        const bName = typeof b.name === 'string' && b.name.trim() ? b.name.trim() : `风格段落 ${normalizedBlocks.length + 1}`;
+        const content = typeof b.content === 'string' ? b.content : '';
+        const role: 'system' | 'user' | 'assistant' =
+          b.role === 'user' || b.role === 'assistant' ? b.role : 'system';
+        const enabled = b.enabled !== false;
+        const injectionPosition: 0 | 1 = b.injectionPosition === 1 ? 1 : 0;
+        const injectionDepth =
+          injectionPosition === 1
+            ? typeof b.injectionDepth === 'number' && Number.isFinite(b.injectionDepth)
+              ? Math.max(0, Math.floor(b.injectionDepth))
+              : 4
+            : undefined;
+        const conditionalOverlayId = resolveBlockConditionalOverlayId({
+          conditionalOverlayId: typeof b.conditionalOverlayId === 'string' ? b.conditionalOverlayId : undefined,
+          name: bName,
+        });
+        normalizedBlocks.push({
+          name: bName,
+          content,
+          role,
+          enabled,
+          injectionPosition,
+          ...(injectionDepth !== undefined ? { injectionDepth } : {}),
+          ...(conditionalOverlayId ? { conditionalOverlayId } : {}),
+        });
+      });
+    }
   }
 
   if (strippedBaseCount > 0) {
@@ -449,6 +525,7 @@ export function overlayStylePackOntoPreset(
       injectionPosition === 1 && typeof b.injectionDepth === 'number' && Number.isFinite(b.injectionDepth)
         ? Math.max(0, Math.floor(b.injectionDepth))
         : 4;
+    const conditionalOverlayId = resolveBlockConditionalOverlayId(b);
     const block: PromptBlock = {
       id: newId(),
       name: b.name.trim() || `风格段落 ${index + 1}`,
@@ -460,6 +537,7 @@ export function overlayStylePackOntoPreset(
       injectionDepth,
       injectionOrder: 100 + index,
       systemPrompt: false,
+      ...(conditionalOverlayId ? { conditionalOverlayId } : {}),
     };
     if (injectionPosition === 1 && injectionDepth === 0) depthZeroCustom.push(block);
     else topCustom.push(block);

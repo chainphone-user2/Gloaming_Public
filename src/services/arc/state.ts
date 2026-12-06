@@ -38,6 +38,11 @@ export function effectiveArcInjectionMode(event: Pick<ArcEvent, 'kind' | 'inject
 }
 
 export const emptyArc = (): ArcState => ({ version: 1, enabled: false, review: false, every: 5, maxCalls: 100, calls: 0, rules: [], events: [], processed: [] });
+export const createDefaultEnabledArc = (analysisDeviceId?: string): ArcState => ({
+  ...emptyArc(),
+  enabled: true,
+  ...(analysisDeviceId ? { analysisDeviceId } : {}),
+});
 const text = (v: unknown, max = 6000): v is string => typeof v === 'string' && v.length <= max;
 export function validateArc(arc: ArcState | undefined) {
   if (arc === undefined) return;

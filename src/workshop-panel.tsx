@@ -43,6 +43,7 @@ import type {
   StylePack,
   ValidationError,
   WorkshopCompileIntensity,
+  WorkshopNarrativeMode,
 } from './core/workshop-v2/types';
 import { validateCompiledAssets } from './core/workshop-v2/validator';
 import type { Repository } from './data/repository';
@@ -56,6 +57,7 @@ import {
   importWorkshopCharacterBundle,
   importWorkshopPsychology,
   importWorkshopWorldBook,
+  loadExistingCharacterPackageForWorkshop,
   saveCompiledWorkshopV2ToLibrary,
   sendWorkshopTurn,
 } from './services/workshop';
@@ -126,6 +128,23 @@ const COMPILE_INTENSITY_LABEL: Record<WorkshopCompileIntensity, string> = {
   raw: '原味',
 };
 
+const NARRATIVE_MODE_OPTIONS: ReadonlyArray<{
+  id: WorkshopNarrativeMode;
+  label: string;
+  desc: string;
+}> = [
+  {
+    id: 'roleplay',
+    label: 'Role Play（1v1 扮演）',
+    desc: '经典交互模式：你扮演戏内角色 {{user}}，AI 扮演当前人物卡并与你实时互动',
+  },
+  {
+    id: 'director',
+    label: '导演卡（第三方全剧情）',
+    desc: '你是场外导演/读者，AI 以第三人称同时演绎男女主与全员剧情，并保留完整心理状态机与条件覆层',
+  },
+];
+
 const DECAY_DIMENSIONS: readonly { key: WorkshopDecayKey; label: string; toward: number; rate: number }[] = [
   { key: 'bond', label: '情感羁绊', toward: 30, rate: 2 },
   { key: 'trust', label: '真心信任', toward: 25, rate: 2 },
@@ -194,6 +213,7 @@ export function WorkshopPanel({
   const [forceSeedExpand, setForceSeedExpand] = useState(false);
   const [expansionDepth, setExpansionDepth] = useState<ExpansionDepth>('enriched');
   const [compileIntensity, setCompileIntensity] = useState<WorkshopCompileIntensity>('cleaned');
+  const [narrativeMode, setNarrativeMode] = useState<WorkshopNarrativeMode>('roleplay');
   const [hintGenre, setHintGenre] = useState('');
   const [hintRating, setHintRating] = useState<ContentRating | ''>('');
   const [hintStyleRef, setHintStyleRef] = useState('');
@@ -236,6 +256,13 @@ export function WorkshopPanel({
   });
   const [bindWorldCharId, setBindWorldCharId] = useState<string>(activeCharacterId || '');
   const [targetSessionId, setTargetSessionId] = useState<string>(activeSessionId || sessions[0]?.id || '');
+  const [loadSourceCharId, setLoadSourceCharId] = useState<string>(activeCharacterId || characters[0]?.id || '');
+  const [loadingExistingPackage, setLoadingExistingPackage] = useState(false);
+  const [loadedExistingPackage, setLoadedExistingPackage] = useState<{
+    characterId: string;
+    characterName: string;
+    notes: string[];
+  } | null>(null);
   const [generating, setGenerating] = useState(false);
   const [streamingText, setStreamingText] = useState('');
   const [importing, setImporting] = useState(false);
@@ -272,7 +299,7 @@ export function WorkshopPanel({
   const [bardBusy, setBardBusy] = useState(false);
   const [pendingDuplicate, setPendingDuplicate] = useState<PendingWorkshopDuplicate | null>(null);
   const compilerRunning = compilerBusyPhase !== 'idle';
-  const anyBusy = generating || compilerRunning || importing || savingToLibrary || bardBusy;
+  const anyBusy = generating || compilerRunning || importing || savingToLibrary || loadingExistingPackage || bardBusy;
 
   // --- Character Draft Auto-save (stops once finalized draft is submitted) ---
   const persistCharacterDraft = useCallback(
@@ -976,6 +1003,7 @@ export function WorkshopPanel({
           rawSeedText: trimmed,
           expansionDepth: depthToUse,
           compileIntensity,
+          narrativeMode,
           optionalHints: {
             ...(hintGenre.trim() ? { genre: hintGenre.trim() } : {}),
             ...(hintRating ? { rating: hintRating } : {}),
@@ -1040,6 +1068,7 @@ export function WorkshopPanel({
         repository,
         rawCharacterData: rawData,
         compileIntensity,
+        narrativeMode,
         signal: controller.signal,
         onText: partial => setStreamingText(partial),
       });
@@ -1087,6 +1116,7 @@ export function WorkshopPanel({
         rawFirstMes: firstMesOverride ?? (rawFirstMes || routeDecision.rawFirstMes),
         sourceRoute: seedOutput ? 'c0' : 'c1',
         compileIntensity,
+        narrativeMode,
         signal: controller.signal,
         onProgress: ev => {
           setCompilerProgressText(ev.message);
@@ -1431,6 +1461,78 @@ export function WorkshopPanel({
 
   const psychActionBlocked = kind === 'psychology' && psychFormDirty;
 
+  async function handleLoadExistingPackage() {
+    if (!loadSourceCharId || anyBusy) return;
+    setError('');
+    setStatus('');
+    setPendingDuplicate(null);
+    setLoadingExistingPackage(true);
+    try {
+      const pkg = await loadExistingCharacterPackageForWorkshop(repository, loadSourceCharId);
+      setDrafts({
+        character: pkg.characterJson,
+        worldbook: pkg.worldbookJson ?? '',
+        psychology: pkg.psychologyJson ?? '',
+        preset: pkg.presetJson ?? '',
+      });
+      setHistories({ character: [], worldbook: [], psychology: [], preset: [] });
+      setUndoDrafts({});
+      handleCharDraftChange(pkg.characterDraftText);
+      if (pkg.psychologyJson) {
+        const psychChecked = validateWorkshopAsset('psychology', pkg.psychologyJson, {
+          characterName: pkg.characterName,
+        });
+        if (psychChecked.ok && psychChecked.normalized) {
+          const mapped = psychologyDraftToForm(
+            psychChecked.normalized as WorkshopPsychologyDraft,
+            pkg.characterName,
+          );
+          setPsychForm(mapped);
+          psychSyncedTurningPointsRef.current = mapped.turningPoints;
+          setPsychFormDirty(false);
+          setNumDrafts({});
+        }
+      } else {
+        setPsychForm({ ...DEFAULT_PSYCHOLOGY_FORM, characterName: pkg.characterName });
+        psychSyncedTurningPointsRef.current = '';
+        setPsychFormDirty(false);
+        setNumDrafts({});
+      }
+      setLoadedExistingPackage({
+        characterId: pkg.characterId,
+        characterName: pkg.characterName,
+        notes: pkg.notes,
+      });
+      const loadedParts = [
+        '人物卡',
+        pkg.worldbookJson ? `世界书「${pkg.worldbookTitle}」` : null,
+        pkg.psychologyJson ? `心理矩阵（${pkg.psychologySourceLabel}）` : null,
+        pkg.presetJson ? `风格包（来自「${pkg.presetName}」）` : null,
+      ].filter(Boolean);
+      const noteSuffix = pkg.notes.length ? `；未载入项：${pkg.notes.join('；')}` : '';
+      setStatus(
+        `已载入「${pkg.characterName}」的独立副本（${loadedParts.join('、')}）${noteSuffix}。当前修改不会改动原角色与原预设，完成后可另存新版本到工坊资料库。`,
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoadingExistingPackage(false);
+    }
+  }
+
+  function resolveDraftLibraryName(): string | undefined {
+    const baseName = kind === 'psychology' && psychForm.characterName.trim()
+      ? `${psychForm.characterName.trim()} · 心理矩阵`
+      : undefined;
+    if (!loadedExistingPackage) return baseName;
+    if (baseName) return `${baseName}（修订）`;
+    const charName = loadedExistingPackage.characterName;
+    if (kind === 'character') return `${charName} · 人物卡（修订）`;
+    if (kind === 'worldbook') return `${charName} · 世界书（修订）`;
+    if (kind === 'psychology') return `${charName} · 心理矩阵（修订）`;
+    return `${charName} · 风格包（修订）`;
+  }
+
   async function executeSaveDraftToLibrary(overwriteByName: boolean) {
     if (!validation.ok || !draftJson.trim() || savingToLibrary || importing || psychActionBlocked) return;
     setError('');
@@ -1440,19 +1542,19 @@ export function WorkshopPanel({
     try {
       const saved = await saveWorkshopLibraryItem(repository, {
         kind,
-        name: kind === 'psychology' && psychForm.characterName.trim()
-          ? `${psychForm.characterName.trim()} · 心理矩阵`
-          : undefined,
+        name: resolveDraftLibraryName(),
         payloadJson: draftJson,
-        overwriteByName,
+        overwriteByName: loadedExistingPackage ? false : overwriteByName,
       });
       await onChanged();
       setStatus(
-        overwriteByName
-          ? `已覆盖更新工坊资料「${saved.name}」。`
-          : kind === 'preset'
-            ? `已将风格包「${saved.name}」存入「工坊资料」；可在预设编辑器图层按钮中一键叠加到任意基底预设。`
-            : `已将${meta.label}「${saved.name}」存入「工坊资料」，可在工坊资料库随时编辑、导入或导出。`,
+        loadedExistingPackage
+          ? `已将修改后的${meta.label}另存为新版本「${saved.name}」到工坊资料库（原角色与原资产未被覆盖）。`
+          : overwriteByName
+            ? `已覆盖更新工坊资料「${saved.name}」。`
+            : kind === 'preset'
+              ? `已将风格包「${saved.name}」存入「工坊资料」；可在预设编辑器图层按钮中一键叠加到任意基底预设。`
+              : `已将${meta.label}「${saved.name}」存入「工坊资料」，可在工坊资料库随时编辑、导入或导出。`,
       );
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -1463,13 +1565,15 @@ export function WorkshopPanel({
 
   async function saveDraftToLibrary() {
     if (!validation.ok || !draftJson.trim() || savingToLibrary || importing || psychActionBlocked) return;
+    if (loadedExistingPackage) {
+      await executeSaveDraftToLibrary(false);
+      return;
+    }
     setError('');
     setStatus('');
     const dup = await findWorkshopLibraryDuplicate(repository, {
       kind,
-      name: kind === 'psychology' && psychForm.characterName.trim()
-        ? `${psychForm.characterName.trim()} · 心理矩阵`
-        : undefined,
+      name: resolveDraftLibraryName(),
       payloadJson: draftJson,
     });
     if (dup) {
@@ -1995,6 +2099,28 @@ export function WorkshopPanel({
             </label>
           </div>
 
+          <div className="workshop-intensity-bar" role="radiogroup" aria-label="叙事卡模式">
+            <div className="workshop-intensity-head">
+              <strong>叙事卡模式</strong>
+              <div className="workshop-mode-switch">
+                {NARRATIVE_MODE_OPTIONS.map(opt => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={narrativeMode === opt.id}
+                    disabled={anyBusy}
+                    className={'workshop-mode-pill' + (narrativeMode === opt.id ? ' is-active' : '')}
+                    onClick={() => setNarrativeMode(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <p className="hint">{NARRATIVE_MODE_OPTIONS.find(o => o.id === narrativeMode)?.desc}</p>
+          </div>
+
           <div className="workshop-intensity-bar" role="radiogroup" aria-label="编译模式">
             <div className="workshop-intensity-head">
               <strong>编译模式</strong>
@@ -2154,7 +2280,9 @@ export function WorkshopPanel({
           {blueprintText && (
             <div className="workshop-blueprint-review">
               <div className="workshop-col-header">
-                <strong>Stage 1《V2 引擎重构蓝图》确认 · {COMPILE_INTENSITY_LABEL[compileIntensity]}模式</strong>
+                <strong>
+                  Stage 1《V2 引擎重构蓝图》确认 · {narrativeMode === 'director' ? '导演卡 · ' : ''}{COMPILE_INTENSITY_LABEL[compileIntensity]}模式
+                </strong>
                 <button
                   type="button"
                   className="workshop-text-btn"
@@ -2167,6 +2295,7 @@ export function WorkshopPanel({
 
               {archetypeSummary && (
                 <div className="workshop-badge-row" aria-label="题材画像摘要">
+                  {narrativeMode === 'director' && <span className="workshop-badge is-on">导演卡（第三方全剧情）</span>}
                   {archetypeSummary.genre && <span className="workshop-badge">题材：{archetypeSummary.genre}</span>}
                   {archetypeSummary.rating && (
                     <span className="workshop-badge">分级：{RATING_LABELS[archetypeSummary.rating] ?? archetypeSummary.rating}</span>
@@ -2305,10 +2434,10 @@ export function WorkshopPanel({
               <strong>
                 {compiledPackage.errors.length === 0
                   ? (compiledPackage.compileIntensity === 'raw'
-                    ? '✓ 门禁 0 报错（原味模式）：结构引用、迟滞防抖、防截断锁与成年底线均已达标'
+                    ? `✓ 门禁 0 报错（${compiledPackage.narrativeMode === 'director' ? '导演卡 · ' : ''}原味模式）：结构引用、迟滞防抖、防截断锁与成年底线均已达标`
                     : compiledPackage.compileIntensity === 'standard'
-                      ? '✓ 门禁 0 报错（标准模式）：常驻层洁净，动态覆层保留原味，迟滞与步长锁达标'
-                      : '✓ 确定性门禁 0 报错（清洗模式）：常驻层 100% 洁净，迟滞防抖与防截断步长锁均已达标')
+                      ? `✓ 门禁 0 报错（${compiledPackage.narrativeMode === 'director' ? '导演卡 · ' : ''}标准模式）：常驻层洁净，动态覆层保留原味，迟滞与步长锁达标`
+                      : `✓ 确定性门禁 0 报错（${compiledPackage.narrativeMode === 'director' ? '导演卡 · ' : ''}清洗模式）：常驻层 100% 洁净，迟滞防抖与防截断步长锁均已达标`)
                   : `✕ 门禁拦截到 ${compiledPackage.errors.length} 项违规（支持单模块重修或切入自定义微调）`}
               </strong>
               {compiledPackage.errors.length > 0 && (
@@ -2394,6 +2523,50 @@ export function WorkshopPanel({
     <>
       <DismissibleBanner kind="error" message={error} onDismiss={() => setError('')} />
       <DismissibleBanner kind="status" message={status} onDismiss={() => setStatus('')} />
+
+      {characters.length > 0 && (
+        <div className="workshop-load-existing-bar">
+          <div className="workshop-load-existing-controls">
+            <label className="workshop-inline-field">
+              <span>载入已有角色包定向修改</span>
+              <select
+                value={loadSourceCharId}
+                disabled={anyBusy}
+                onChange={e => setLoadSourceCharId(e.target.value)}
+              >
+                <option value="">请选择角色…</option>
+                {characters.map(c => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}{c.cardRole === 'director' ? '（导演卡）' : c.cardRole === 'bard' ? '（游吟诗人）' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              disabled={anyBusy || !loadSourceCharId}
+              onClick={() => void handleLoadExistingPackage()}
+            >
+              <Icon name="upload"/> {loadingExistingPackage ? '正在载入…' : '载入四件套'}
+            </button>
+          </div>
+          {loadedExistingPackage && (
+            <div className="workshop-load-existing-active" role="status">
+              <span>
+                定向修改副本：<b>{loadedExistingPackage.characterName}</b>（只读提取，不覆盖原角色与原预设）
+              </span>
+              <button
+                type="button"
+                className="workshop-text-btn"
+                disabled={anyBusy}
+                onClick={() => setLoadedExistingPackage(null)}
+              >
+                退出定向标记
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="workshop-grid">
         <section className="workshop-chat-col" aria-label={`${meta.label}表单`}>
@@ -3076,7 +3249,7 @@ export function WorkshopPanel({
           )}
 
           <div className="workshop-import-bar">
-            {kind === 'worldbook' && (
+            {!loadedExistingPackage && kind === 'worldbook' && (
               <label className="workshop-inline-field">
                 <span>绑定人物</span>
                 <select value={bindWorldCharId} disabled={importing || savingToLibrary} onChange={e => setBindWorldCharId(e.target.value)}>
@@ -3085,7 +3258,7 @@ export function WorkshopPanel({
                 </select>
               </label>
             )}
-            {kind === 'psychology' && (
+            {!loadedExistingPackage && kind === 'psychology' && (
               <label className="workshop-inline-field">
                 <span>写入会话</span>
                 <select value={targetSessionId} disabled={importing || savingToLibrary} onChange={e => setTargetSessionId(e.target.value)}>
@@ -3093,6 +3266,11 @@ export function WorkshopPanel({
                   {sessions.map(s => <option key={s.id} value={s.id}>{s.title}</option>)}
                 </select>
               </label>
+            )}
+            {loadedExistingPackage && (
+              <small className="hint">
+                定向修改模式仅另存为工坊资料新版本，不直接覆盖原角色/预设/世界书。
+              </small>
             )}
 
             {pendingDuplicate && (pendingDuplicate.scope === 'draft-library' || pendingDuplicate.scope === 'draft-import') && duplicatePromptNode}
@@ -3110,21 +3288,28 @@ export function WorkshopPanel({
               )}
               <button
                 type="button"
-                className={kind === 'preset' ? 'btn-primary' : undefined}
+                className={loadedExistingPackage || kind === 'preset' ? 'btn-primary' : undefined}
                 disabled={anyBusy || !validation.ok || psychActionBlocked}
                 onClick={() => void saveDraftToLibrary()}
               >
-                <Icon name="archive"/> {savingToLibrary ? '正在存入…' : '存入工坊资料'}
+                <Icon name="archive"/>{' '}
+                {savingToLibrary
+                  ? '正在存入…'
+                  : loadedExistingPackage
+                    ? '另存新版本到工坊资料'
+                    : '存入工坊资料'}
               </button>
-              <button
-                type="button"
-                className={kind === 'preset' || psychActionBlocked ? undefined : 'btn-primary'}
-                disabled={anyBusy || !validation.ok || psychActionBlocked || (kind === 'psychology' && !targetSessionId)}
-                onClick={() => void importIntoTheater()}
-              >
-                <Icon name={kind === 'preset' ? 'layers' : 'check'}/>{' '}
-                {importing ? '正在处理…' : kind === 'preset' ? '存入并叠加当前预设' : `一键导入${meta.label}`}
-              </button>
+              {!loadedExistingPackage && (
+                <button
+                  type="button"
+                  className={kind === 'preset' || psychActionBlocked ? undefined : 'btn-primary'}
+                  disabled={anyBusy || !validation.ok || psychActionBlocked || (kind === 'psychology' && !targetSessionId)}
+                  onClick={() => void importIntoTheater()}
+                >
+                  <Icon name={kind === 'preset' ? 'layers' : 'check'}/>{' '}
+                  {importing ? '正在处理…' : kind === 'preset' ? '存入并叠加当前预设' : `一键导入${meta.label}`}
+                </button>
+              )}
             </div>
           </div>
         </section>

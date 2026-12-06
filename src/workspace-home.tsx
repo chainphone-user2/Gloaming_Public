@@ -584,7 +584,11 @@ export function WorkspaceHome(props:Props){
          :<span className="avatar-fallback contact-avatar">{item.name.slice(0,1)}</span>}
         <span className="contact-row-main">
          <span className="contact-row-top">
-          <b className="contact-row-name">{item.name}{item.cardRole==='bard'&&<span className="status-tag" style={{marginLeft:6,fontWeight:400}}>游吟诗人</span>}</b>
+          <b className="contact-row-name">
+           {item.name}
+           {item.cardRole==='bard'&&<span className="status-tag" style={{marginLeft:6,fontWeight:400}}>游吟诗人</span>}
+           {item.cardRole==='director'&&<span className="status-tag" style={{marginLeft:6,fontWeight:400}}>导演卡</span>}
+          </b>
           <span className="contact-row-meta">
            {isCharGenerating&&<span className="session-generating-badge">生成中</span>}
            {isStar&&<Icon name="star" className="inline-star is-filled"/>}
@@ -666,6 +670,7 @@ export function WorkspaceHome(props:Props){
          <button type="button" className="profile-name-btn" title="点击修改人物姓名" onClick={()=>RenamingChar(character.name)}>
           <h2>{character.name}</h2>
           {character.cardRole==='bard'&&<span className="status-tag">游吟诗人</span>}
+          {character.cardRole==='director'&&<span className="status-tag">导演卡</span>}
          </button>
         )}
 

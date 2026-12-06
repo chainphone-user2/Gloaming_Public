@@ -9,6 +9,7 @@ import {
   LOCKED_BASE_IDENTIFIERS,
   MODEL_PATCHES,
   type ModelPatchId,
+  type ModularNarrativeMode,
   type ModularPresetConfig,
 } from './core/modular-preset';
 import type { Repository } from './data/repository';
@@ -25,7 +26,7 @@ import {
   type PromptPreset,
 } from './services/preset';
 import { exportSTPreset, stOrderChoices, validatePreset } from './services/st-preset';
-import { overlayStylePackOntoPreset, type WorkshopStylePackDraft } from './core/workshop';
+import { overlayStylePackOntoPreset, resolveBlockConditionalOverlayId, type WorkshopStylePackDraft } from './core/workshop';
 import { listWorkshopStylePacks, type WorkshopLibraryItem } from './services/workshop-store';
 import { reorderArray, useDraggableOrder } from './use-draggable-order';
 
@@ -171,6 +172,7 @@ export function PresetEditor({
     setDraftConfig({
       ...DEFAULT_MODULAR_CONFIG,
       ...current,
+      narrativeMode: current?.narrativeMode ?? 'roleplay',
       baseLocked: current?.baseLocked ?? false,
       sceneHeaderEnabled: current?.sceneHeaderEnabled ?? true,
       stylePackId: 'none',
@@ -497,6 +499,7 @@ export function PresetEditor({
           <div className="prompt-list">
             {preset.blocks.map((b, i) => {
               const isLocked = Boolean(preset.modularConfig?.baseLocked && b.sourceIdentifier && LOCKED_BASE_IDENTIFIERS.has(b.sourceIdentifier));
+              const overlayId = resolveBlockConditionalOverlayId(b);
               return (
               <div className={'prompt-row preset-entry-row' + (b.enabled ? '' : ' is-disabled-entry')} key={b.id} {...itemProps(i, busy || isLocked)}>
                 <span className="drag-handle" aria-hidden="true" title="拖拽排序">
@@ -507,7 +510,8 @@ export function PresetEditor({
                   <small>
                     {b.role ?? 'system'}
                     {b.marker ? ' · ' + b.marker : ''}
-                    {b.injectionPosition === 1 ? ' · 深度 ' + (b.injectionDepth ?? 4) : ''} · {b.content.length} 字
+                    {b.injectionPosition === 1 ? ' · 深度 ' + (b.injectionDepth ?? 4) : ''}
+                    {overlayId ? (b.enabled ? ' · 条件覆层（已手动常开）' : ' · 条件覆层（心理触发自动挂载）') : ''} · {b.content.length} 字
                   </small>
                 </button>
                 <input
@@ -516,7 +520,15 @@ export function PresetEditor({
                   aria-label={'启用 ' + b.name}
                   checked={b.enabled}
                   disabled={busy || isLocked}
-                  title={isLocked ? '底座已锁定，请在「配置通用基底预设」中取消「锁定固定底座」后再调整' : undefined}
+                  title={
+                    isLocked
+                      ? '底座已锁定，请在「配置通用基底预设」中取消「锁定固定底座」后再调整'
+                      : overlayId
+                        ? b.enabled
+                          ? '已手动常开；取消勾选后恢复为随心理状态机条件自动挂载'
+                          : '默认关闭，命中对应心理状态机规则时自动按需挂载；勾选可强制常开'
+                        : undefined
+                  }
                   onChange={e => {
                     if (isLocked) return;
                     update({
@@ -574,6 +586,21 @@ export function PresetEditor({
           </p>
 
           <div className="preset-modular-grid">
+            <label>
+              叙事底座模式
+              <select
+                value={draftConfig.narrativeMode ?? 'roleplay'}
+                onChange={e =>
+                  setDraftConfig(prev => ({
+                    ...prev,
+                    narrativeMode: e.target.value === 'director' ? ('director' as ModularNarrativeMode) : 'roleplay',
+                  }))
+                }
+              >
+                <option value="roleplay">标准 Role Play 底座（1v1 互动）</option>
+                <option value="director">导演卡底座（第三方 · 男女主/全员剧情）</option>
+              </select>
+            </label>
             <label>
               模型去味补丁
               <select

@@ -1242,7 +1242,7 @@ return <><LazyChunkBoundary fallback={null}>{nativeDisplay.error&&nativeDisplay.
  canContinueOrRegen={lastActiveMessage?.role==='assistant'}
  canRetryPendingUser={!isGroup&&lastActiveMessage?.role==='user'}
  mentionMembers={composerMentionMembers}
- placeholder={isGroup?'输入台词（可 @角色名 直接点名，或发送后点上方头像）':'输入正文 或 /指令'}
+ placeholder={isGroup?'输入台词（可 @角色名 直接点名，或发送后点上方头像）':character?.cardRole==='director'?'输入导演指令、下一幕剧情走向或发送“继续”…':'输入正文 或 /指令'}
  onSend={draftText=>send(draftText)}
  onStop={stopCurrentGeneration}
  onFocusChange={()=>{}}

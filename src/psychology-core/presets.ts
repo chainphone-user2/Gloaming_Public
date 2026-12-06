@@ -382,6 +382,7 @@ export function normalizeCoreConfig(raw: unknown, characterName = '角色'): Cor
             ...(exitAny.length ? { exitAny } : {}),
             ...(typeof r.group === 'string' && r.group.trim() ? { group: r.group.trim() } : {}),
             ...(typeof r.priority === 'number' && Number.isFinite(r.priority) ? { priority: r.priority } : {}),
+            ...(typeof r.styleOverlayId === 'string' && r.styleOverlayId.trim() ? { styleOverlayId: r.styleOverlayId.trim() } : {}),
           };
         })
     : base.rules;
@@ -583,6 +584,7 @@ export function importCoreConfigJson(raw: unknown, fallbackCharacterName = '角�
         ...(exitAny.length ? { exitAny } : {}),
         ...(typeof r.group === 'string' && r.group.trim() ? { group: r.group.trim() } : {}),
         ...(typeof r.priority === 'number' && Number.isFinite(r.priority) ? { priority: r.priority } : {}),
+        ...(typeof r.styleOverlayId === 'string' && r.styleOverlayId.trim() ? { styleOverlayId: r.styleOverlayId.trim() } : {}),
       };
     });
 

@@ -40,16 +40,18 @@ export function readSessionCore(
 ): { config: CoreConfig; state: CoreState; hasLegacyPsychology: boolean; boundPersonaName: string | null } {
   let characterName = '角色';
   let boundPersonaName: string | null = null;
+  let isDirectorCard = false;
   if (typeof recordsOrName === 'string' && recordsOrName.trim()) {
     characterName = recordsOrName.trim();
   } else if (Array.isArray(recordsOrName)) {
     const actor = recordsOrName.find((r): r is Character => r.kind === 'character' && r.id === session.characterId && !r.deletedAt);
     if (actor?.name?.trim()) characterName = actor.name.trim();
+    isDirectorCard = actor?.cardRole === 'director';
     boundPersonaName = resolveBoundPersonaName(session, recordsOrName);
   }
   const config = normalizeCoreConfig(session.characterStateConfig, characterName);
   if (Array.isArray(recordsOrName) && config.targetNameMode !== 'custom') {
-    config.targetName = boundPersonaName ?? 'User';
+    config.targetName = boundPersonaName ?? (isDirectorCard ? '另一主角' : 'User');
   }
   const state = normalizeCoreState(session.characterState, config);
   const hasLegacyPsychology = Boolean(session.psychology?.enabled);
@@ -177,7 +179,7 @@ export function applySessionCoreToRecord(
   const actor = records.find((r): r is Character => r.kind === 'character' && r.id === live.characterId && !r.deletedAt);
   const cleanConfig = normalizeCoreConfig(config, options.actorName ?? actor?.name ?? config.characterName);
   if (cleanConfig.targetNameMode !== 'custom') {
-    cleanConfig.targetName = resolveBoundPersonaName(live, records) ?? 'User';
+    cleanConfig.targetName = resolveBoundPersonaName(live, records) ?? (actor?.cardRole === 'director' ? '另一主角' : 'User');
   }
   const nextState = state
     ? normalizeCoreState(state, cleanConfig)

@@ -197,7 +197,10 @@ export function validateCompiledAssets(
   }
 
   const flags = flagsList;
-  const validFields = new Set(numericFields.map(f => f?.key).filter((k): k is string => typeof k === 'string' && Boolean(k)));
+  const validFields = new Set([
+    ...numericFields.map(f => f?.key).filter((k): k is string => typeof k === 'string' && Boolean(k)),
+    ...(isObj(fsm.intimacyFields) ? Object.keys(fsm.intimacyFields).filter(Boolean) : []),
+  ]);
   const validFlags = new Set(flags.map(f => f?.key).filter((k): k is string => typeof k === 'string' && Boolean(k)));
   const conditionalOverlays = isObj(style.conditionalOverlays) ? style.conditionalOverlays : {};
   const validOverlays = new Set(Object.keys(conditionalOverlays));
@@ -220,11 +223,12 @@ export function validateCompiledAssets(
       const minorMatches = rule.directive.match(minorRule.regex);
       const hasExplicit = Boolean(explicitRule && rule.directive.match(explicitRule.regex));
       const enterConds = Array.isArray(rule.enterAll) ? rule.enterAll : [];
+      const isIntimateOverlayId = Boolean(rule.styleOverlayId && /^overlay_intimate(?:$|_)/.test(rule.styleOverlayId));
       const isMinorRestraintRule =
         supportsAgeProgression &&
         hasValidAdultStageGate &&
         adultGateFlag &&
-        rule.styleOverlayId !== 'overlay_intimate_micro' &&
+        !isIntimateOverlayId &&
         !enterConds.some(c => c?.kind === 'intimacyActive' && c.value === true) &&
         enterConds.some(c => c?.kind === 'flag' && c.flag === adultGateFlag.key && c.value === false);
       if (minorMatches && (hasExplicit || (isAdultIntimate && !isMinorRestraintRule))) {
@@ -292,18 +296,19 @@ export function validateCompiledAssets(
       }
     }
 
-    // 亲密覆层强制门控校验
+    // 亲密覆层强制门控校验（覆盖单档 overlay_intimate_micro 及两档 overlay_intimate_edge / overlay_intimate_deep 等）
+    const isIntimateOverlay = Boolean(rule.styleOverlayId && /^overlay_intimate(?:$|_)/.test(rule.styleOverlayId));
     const isIntimateRule =
-      rule.styleOverlayId === 'overlay_intimate_micro' ||
+      isIntimateOverlay ||
       enterAll.some(c => c?.kind === 'intimacyActive' && c.value === true);
-    if (rule.styleOverlayId === 'overlay_intimate_micro') {
+    if (isIntimateOverlay) {
       const hasGate = enterAll.some(c => c?.kind === 'intimacyActive' && c.value === true);
       if (!hasGate) {
         errors.push({
           module: 'fsm',
           path: `stressRules.${rule.id}`,
           code: 'MISSING_GATE',
-          message: '挂载亲密微距覆层的规则必须在 enterAll 中包含 intimacyActive == true。',
+          message: `挂载亲密覆层 "${rule.styleOverlayId}" 的规则必须在 enterAll 中包含 intimacyActive == true。`,
         });
       }
     }
@@ -348,12 +353,12 @@ export function validateCompiledAssets(
         });
       }
     }
-    if (!/(600|700|800|900|1~2|1-2)/.test(content)) {
+    if (!/(\b[6-9]00\b|\b1\d{3}\b|\b2\d{3}\b|\b3000\b|[1-3][~～\-－][2-5])/.test(content)) {
       errors.push({
         module: 'style',
         path: `conditionalOverlays.${overlayId}`,
         code: 'TRUNCATION_LOCK_MISSING',
-        message: `动态覆层 "${overlayId}" 缺少单轮 1~2 切片或 600~900 字防截断收敛锁。`,
+        message: `动态覆层 "${overlayId}" 缺少明确的单轮切片数或字数防截断收敛锁（如 1000~1600 字 / 1500~2500 字）。`,
       });
     }
   }

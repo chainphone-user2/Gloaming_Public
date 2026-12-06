@@ -13,18 +13,19 @@ import {messageSources,memoryGraph,projectMemory,readableMemory} from './frame';
 import {eligibleAtCutoff,recoveryRequired} from './policy';
 import {hasUnresolvedPsychologyRecovery} from '../psychology/runtime';
 import {createInitialState,normalizeCoreConfig} from '../../psychology-core';
+import {createDefaultEnabledArc} from '../arc/state';
 
 export interface ConversationOptions extends BaseNode {generationParameters?:GenerationParameterLayer;type:'main'|'theatre';baseSessionId?:string;atMessageId?:string;replaceMain?:boolean}
 export async function createConversation(repository:Repository,characterId:string,title:string,background:string,options:ConversationOptions):Promise<Session>{
  if(!title.trim())throw Error('请填写会话名称');
  let archivedId:string|undefined;
- const id=stamp('session').id,macroBase=options.type==='theatre'&&options.baseSessionId?await loadMacroState(repository,options.baseSessionId,'normal',true):undefined;
+ const id=stamp('session').id,deviceId=await repository.deviceId(),macroBase=options.type==='theatre'&&options.baseSessionId?await loadMacroState(repository,options.baseSessionId,'normal',true):undefined;
  const legacyGuards=macroBase?.local.storage?.legacy?[macroBase.local.storage.legacy]:[];
  await repository.command(records=>{
   const c=records.find((r):r is Character=>r.kind==='character'&&r.id===characterId&&!r.deletedAt);if(!c)throw Error('人物不存在');
   const defaultAutoSummary=options.type==='main'||options.type==='theatre'&&!!options.baseSessionId&&!options.emptyNode;
   const inheritedCore=c.cardRole!=='bard'&&c.defaultCoreConfig?normalizeCoreConfig(c.defaultCoreConfig):undefined;
-  const session:Session={...stamp('session'),id,kind:'session',characterId,title,background,generationParameters:options.generationParameters,conversationType:options.type,branchState:'active',autoSummary:defaultAutoSummary,summaryEvery:20,autoMemory:false,...(inheritedCore?{characterStateConfig:inheritedCore,characterState:createInitialState(inheritedCore)}:{})};
+  const session:Session={...stamp('session'),id,kind:'session',characterId,title,background,generationParameters:options.generationParameters,conversationType:options.type,branchState:'active',autoSummary:defaultAutoSummary,summaryEvery:20,autoMemory:false,...(c.cardRole!=='bard'?{arc:createDefaultEnabledArc(deviceId)}:{}),...(inheritedCore?{characterStateConfig:inheritedCore,characterState:createInitialState(inheritedCore)}:{})};
   if(options.type==='main'){
    const previous=records.find((r):r is Session=>r.kind==='session'&&r.id===c.mainSessionId);
    if(previous&&!previous.deletedAt&&!options.replaceMain)throw Error('人物已有主线，请继续主线；建立替代主线需明确确认');

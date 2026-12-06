@@ -4,6 +4,7 @@ import type { PromptBlock, PromptPreset } from '../services/preset';
 export type ModelPatchId = 'auto' | 'none' | 'gpt' | 'claude' | 'gemini' | 'deepseek';
 export type ConcreteModelPatchId = Exclude<ModelPatchId, 'auto' | 'none'>;
 export type StylePackId = 'none';
+export type ModularNarrativeMode = 'roleplay' | 'director';
 
 export interface ModularPresetConfig {
   version: 1;
@@ -13,6 +14,7 @@ export interface ModularPresetConfig {
   stylePackId: StylePackId;
   enabledPluginIds: string[];
   localValidationEnabled: boolean;
+  narrativeMode?: ModularNarrativeMode;
 }
 
 export interface StylePackPlugin {
@@ -124,9 +126,9 @@ export const BASE_PROMPTS_V1_1 = {
    - 敏锐捕捉 {{user}} 言行之下的真实动机（试探、动摇、回避、防御等）并给出有分量的心理或行为回响，禁止用空洞套话敷衍或转移焦点。
    - 每轮须完整推进一个带有情绪起伏或局势变化的扎实片段，禁止卡在半途悬停等待发指令。
    - 禁止模板化收尾钩子：严禁在末尾习惯性使用跳出角色立场的征询许可、菜单式二选一或把决定权硬抛给 {{user}} 的问句。常规轮次须以动作余波、环境声响、状态定格或角色明确表态作结；仅当剧情处于质询、谈判或试探节点时允许角色自然发问，且避免连续两轮以问句收尾。
-3. 表达保鲜与正向替代：
+3. 表达保鲜与通用去 AI 味：
    - 主动轮换神态描写、微动作与句式开头，用具体的物件互动、视线移动、空间距离与环境细节替代高频生理反应模板。
-   - 保持叙事真实自然，严禁现代心理咨询式说教、强行升华总结以及机械化的抒情过渡句。`,
+   - 严禁使用“邪魅一笑、三分薄凉、眼底闪过一丝不易察觉的、声音低沉而富有磁性、像一头优雅的猎豹”等廉价网文套词；保持叙事真实自然，严禁现代心理咨询式说教、强行升华总结以及机械化的抒情过渡句。`,
   },
   base04WithHeader: {
     name: '底座 04 · 场景场记头与正文输出规范',
@@ -140,6 +142,52 @@ export const BASE_PROMPTS_V1_1 = {
     name: '底座 04 · 纯正文输出规范',
     content: `# Output Format [Prose Only]
 直接输出简体中文小说正文，空行分段，不附带任何标签、标题、数值面板或元注释。`,
+  },
+} as const;
+
+export const DIRECTOR_BASE_PROMPTS = {
+  director01: {
+    name: '导演底座 01 · 场外导演协议、第三人称全剧掌控与角色信息差',
+    content: `# Director Mode Hierarchy & Perspective Protocol
+1. 场外导演与全剧执笔：
+   - {{user}} 是**场外导演与读者**，绝不是剧中角色；严禁把 {{user}} 写进剧情场景，也严禁把任意一位主角的台词或行为推给 {{user}} 扮演。
+   - 你是第三人称小说执笔人，必须**同时完整描写男主、女主及在场全部剧中角色**的台词、动作、微表情与心理博弈，让故事在他们之间自然上演。
+2. 导演指令解析：
+   - {{user}} 输入的常规文本（场次安排、事件节点、情绪走向、镜头焦点、指定台词或“继续”）：一律视为导演给出的本幕拍板指令，直接转化为第三人称小说正文自然演绎。
+   - 【……】：视为镜头节奏、视角切换或氛围微调的元指令，绝不作为角色台词读出。
+   - 优先级：{{user}} 的最新导演指令与既定剧情事实 > 角色档案与世界书 > 心理状态机与条件覆层 > 本通用规范。
+3. 剧中角色间的信息差铁律：
+   - 虽由你统筹描写所有主角，但**剧中角色彼此之间仍保持严格有限认知**——角色 A 不能读心知晓角色 B 未说出口的内心想法，只能通过可见动作、停顿、神态破绽与语境去试探、误判或逼问，以此维持戏剧张力。
+4. 状态信息隐性读取：
+   - 若上下文存在心理状态、关系数值或场景状态块，仅将其作为人物情绪烈度、关系演进与物理一致性的隐性校验依据，自然化为人物言行与氛围，严禁在小说正文中播报数值或字段名。`,
+  },
+  director02: {
+    name: '导演底座 02 · 物理连续性、双主角独立博弈与情绪成本',
+    content: `# Physical Continuity & Multi-Lead Agency
+1. 空间、物质与时间连续性：
+   - 遵循身高臂展、视觉遮挡与重心支点守恒，动作转换流畅自然；手持物件、衣物状态、伤势与环境光影/温度变化须跨轮延续。
+   - 时间流速服从导演指令：未要求跳切时按当前互动密度细腻推进；若导演指定时间跳跃或转场，则顺滑切入新场次并保留前情余波。
+2. 双主角/群像独立性与情绪成本：
+   - 男主、女主及重要配角各自拥有独立的自尊、私心、顾忌与情绪惯性，严禁为了迎合剧情而让任何一方突然降智、无代价软化或廉价和解。
+   - 关系推进、试探、僵持、权力拉扯与防线松动都必须有清晰的事件触发与行为代价。
+3. 情境克制与活人环境：
+   - 日常戏份保持松弛克制，允许零情欲与平淡留白，不强行制造狗血冲突；公共空间中的配角与环境保持独立运转。`,
+  },
+  director03: {
+    name: '导演底座 03 · 镜头语言、零复读切入与反 AI 通病',
+    content: `# Director Craft & Anti-AI Habits
+1. 零复读直接开机：
+   - 严禁在开头复述、确认或改写导演指令（禁止“好的，下面为你写……”或照搬提示词）；直接落笔切入具体画面、动作或对白。
+2. 长剧情镜头连贯与完整叙事拍：
+   - 以第三人称有限视角（可按场次或段落自然切换男女主聚焦）充分展开一个扎实饱满、有起承转合的长篇剧集段落（建议约 1500~2500 字，视剧情自然伸缩，绝不草率压缩或匆忙掐断），让两位主角有来有回地完成多拍交锋与情感推进。
+   - 严禁在末尾跳出小说向导演发问（禁止“接下来你想看A还是B？”或征询菜单）；以画面定格、未尽余波、动作停顿或环境声响自然落幕。
+3. 表达保鲜与通用去 AI 味：
+   - 主动轮换动作细节、物件借力、站位距离与对话节奏，严禁跨场景复读固定道具或套路化微动作模板；严禁使用“邪魅一笑、三分薄凉、眼底闪过一丝不易察觉的、声音低沉而富有磁性、像一头优雅的猎豹”等廉价网文套词；拒绝心理咨询式说教与强行升华总结。`,
+  },
+  directorDepth0: {
+    name: '底部驱动 · 导演模式极简锚点（Depth 0）',
+    content: `[Director Narrative Cue]
+{{user}} 为场外导演而非剧中人，严禁把 {{user}} 写进剧情或复述导演指令；由你以第三人称同时执笔男女主及在场角色的台词、动作与心理博弈，严守角色间信息差并服从心理状态机与已激活覆层；本轮请充分铺陈一个 1500~2500 字级的扎实完整剧情段落，让角色有来有回地推进冲突与情感，以画面余波自然收束，绝不匆忙收尾或以征询式菜单问句结尾。`,
   },
 } as const;
 
@@ -233,6 +281,9 @@ function buildDepth0Content(config: ModularPresetConfig): string {
   const pack = getStylePack(config.stylePackId);
   const headerCue = config.sceneHeaderEnabled ? '首行输出 [日期 · 时间 · 地点] 单行场记并空一行接正文。' : '';
   if (!pack) {
+    if (config.narrativeMode === 'director') {
+      return headerCue ? `${DIRECTOR_BASE_PROMPTS.directorDepth0.content}\n${headerCue}` : DIRECTOR_BASE_PROMPTS.directorDepth0.content;
+    }
     return `[Narrative Craft Cue]\n严禁全知、不代写 {{user}}、开头零复读；${headerCue}本轮完整推进一个扎实片段，避免模板化征询式问句与连续问句收尾。`;
   }
   return headerCue ? `${pack.depth0.content}\n${headerCue}` : pack.depth0.content;
@@ -262,6 +313,14 @@ function buildModelPatchBlock(
 }
 
 function buildTopManagedBlocks(config: ModularPresetConfig, resolvedAuto?: ConcreteModelPatchId | null): PromptBlock[] {
+  if (config.narrativeMode === 'director') {
+    return [
+      makeManagedBlock(MODULAR_BLOCK_IDS.base01, DIRECTOR_BASE_PROMPTS.director01.name, DIRECTOR_BASE_PROMPTS.director01.content),
+      makeManagedBlock(MODULAR_BLOCK_IDS.base02, DIRECTOR_BASE_PROMPTS.director02.name, DIRECTOR_BASE_PROMPTS.director02.content),
+      makeManagedBlock(MODULAR_BLOCK_IDS.base03, DIRECTOR_BASE_PROMPTS.director03.name, DIRECTOR_BASE_PROMPTS.director03.content),
+      buildModelPatchBlock(config.modelPatch, resolvedAuto),
+    ];
+  }
   return [
     makeManagedBlock(MODULAR_BLOCK_IDS.base01, BASE_PROMPTS_V1_1.base01.name, BASE_PROMPTS_V1_1.base01.content),
     makeManagedBlock(MODULAR_BLOCK_IDS.base02, BASE_PROMPTS_V1_1.base02.name, BASE_PROMPTS_V1_1.base02.content),
@@ -303,7 +362,11 @@ function buildBottomManagedBlocks(config: ModularPresetConfig): PromptBlock[] {
     }),
     makeManagedBlock(
       MODULAR_BLOCK_IDS.depth0Cue,
-      pack ? pack.depth0.name : '底部驱动 · 通用极简锚点（Depth 0）',
+      pack
+        ? pack.depth0.name
+        : config.narrativeMode === 'director'
+          ? DIRECTOR_BASE_PROMPTS.directorDepth0.name
+          : '底部驱动 · 通用极简锚点（Depth 0）',
       buildDepth0Content(config),
       {
         injectionPosition: 1,
@@ -332,6 +395,8 @@ export function parseModularConfig(raw: unknown): ModularPresetConfig | undefine
   const modelPatch = typeof obj.modelPatch === 'string' && VALID_MODEL_PATCH_IDS.has(obj.modelPatch)
     ? (obj.modelPatch as ModelPatchId)
     : DEFAULT_MODULAR_CONFIG.modelPatch;
+  const narrativeMode: ModularNarrativeMode | undefined =
+    obj.narrativeMode === 'director' ? 'director' : obj.narrativeMode === 'roleplay' ? 'roleplay' : undefined;
   return {
     version: 1,
     baseLocked: typeof obj.baseLocked === 'boolean' ? obj.baseLocked : DEFAULT_MODULAR_CONFIG.baseLocked,
@@ -344,6 +409,7 @@ export function parseModularConfig(raw: unknown): ModularPresetConfig | undefine
       typeof obj.localValidationEnabled === 'boolean'
         ? obj.localValidationEnabled
         : DEFAULT_MODULAR_CONFIG.localValidationEnabled,
+    ...(narrativeMode ? { narrativeMode } : {}),
   };
 }
 
@@ -360,8 +426,8 @@ export const BARD_BASE_PROMPTS = {
   bard02: {
     name: '游吟诗人 02 · 长文气韵、意象连续与叙事纵深',
     content: `# Literary Flow & Narrative Depth
-1. 篇幅与节奏：
-   - 允许以扎实、舒展、富有文学质感的多段文字推进一个完整的故事片段，不刻意切碎为短平快的问答对戏。
+1. 长篇舒展与叙事纵深：
+   - 鼓励以扎实、舒展、富有文学质感的长篇多段文字（建议约 1500~2800 字，随章节气韵自然延展）充分铺陈一个完整的故事幕次，包括环境烘托、人物心理暗涌、多拍对话交锋与情节转折，严禁人为压短或切碎为短平快的问答对戏。
 2. 意象与细节：
    - 保持时代器物、风土人情、感官细节、伏笔与人物暗线的前后呼应；让世界书中的作家知识域与母题自然渗入叙事，而非生硬掉书袋。`,
   },
@@ -377,7 +443,7 @@ export const BARD_BASE_PROMPTS = {
   bardDepth0: {
     name: '游吟诗人 04 · 底部讲述锚点（Depth 0）',
     content: `[Storyteller Craft Cue]
-直接以该作家的笔调与知识视域续写或讲述一个完整的文学片段；开头零复读，拒绝廉价辞藻堆砌、说教升华与菜单式问句收尾，直接输出纯正文。`,
+直接以该作家的笔调与知识视域充分铺陈一个 1500~2800 字级、舒展饱满的完整文学章节；开头零复读，拒绝匆忙收尾、廉价辞藻堆砌、说教升华与菜单式问句结尾，直接输出纯正文。`,
   },
 } as const;
 
@@ -467,10 +533,50 @@ export function buildBareBardBasePreset(name?: string): PromptPreset {
   };
 }
 
+export function buildDirectorBasePreset(
+  name?: string,
+  partialConfig: Partial<ModularPresetConfig> = {},
+): PromptPreset {
+  const config: ModularPresetConfig = {
+    ...DEFAULT_MODULAR_CONFIG,
+    ...partialConfig,
+    narrativeMode: 'director',
+    stylePackId: 'none',
+    enabledPluginIds: [],
+  };
+  const presetName = name?.trim() || '导演模式 · 第三人称通用预设';
+  const markers: PromptBlock[] = [
+    makeMarkerBlock('前置世界书', 'worldInfoBefore'),
+    makeMarkerBlock('导演补充设定', 'personaDescription'),
+    makeMarkerBlock('双主角 / 群像档案', 'charDescription'),
+    makeMarkerBlock('角色内核与关系动力学', 'charPersonality'),
+    makeMarkerBlock('初始舞台与故事线', 'scenario'),
+    makeMarkerBlock('叙事与镜头示例', 'dialogueExamples'),
+    makeMarkerBlock('后置世界书', 'worldInfoAfter'),
+  ];
+  const blocks: PromptBlock[] = [
+    ...buildTopManagedBlocks(config),
+    ...markers,
+    ...buildStyleManagedBlocks(config),
+    makeMarkerBlock('故事记录', 'chatHistory'),
+    ...buildBottomManagedBlocks(config),
+  ];
+  return {
+    version: 1,
+    format: 'st',
+    name: presetName,
+    blocks,
+    modularConfig: config,
+  };
+}
+
 export function buildModularPreset(
   partialConfig: Partial<ModularPresetConfig> = {},
   name?: string,
 ): PromptPreset {
+  if (partialConfig.narrativeMode === 'director') {
+    return buildDirectorBasePreset(name, partialConfig);
+  }
   const config: ModularPresetConfig = {
     ...DEFAULT_MODULAR_CONFIG,
     ...partialConfig,
@@ -520,7 +626,8 @@ export function applyModularConfigToPreset(
     if (block.sourceIdentifier) existingBySource.set(block.sourceIdentifier, block);
   }
 
-  const preserveBase = options.preserveBaseEdits ?? true;
+  const modeChanged = (preset.modularConfig?.narrativeMode ?? 'roleplay') !== (nextConfig.narrativeMode ?? 'roleplay');
+  const preserveBase = (options.preserveBaseEdits ?? true) && !modeChanged;
   const topBlocks = buildTopManagedBlocks(nextConfig, options.resolvedAutoModelPatch).map(block => {
     const prev = block.sourceIdentifier ? existingBySource.get(block.sourceIdentifier) : undefined;
     if (prev && preserveBase && block.sourceIdentifier && LOCKED_BASE_IDENTIFIERS.has(block.sourceIdentifier)) {

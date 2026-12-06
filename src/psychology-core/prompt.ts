@@ -24,6 +24,7 @@ export function compilePrompt(state: CoreState, config: CoreConfig): CompiledPro
       subtextNote: '',
       dynamicTail: '',
       suppressedRules: {},
+      activeOverlayIds: [],
       report: ['人物属性引擎：未启用'],
     };
   }
@@ -156,6 +157,11 @@ export function compilePrompt(state: CoreState, config: CoreConfig): CompiledPro
     report.push('本轮潜台词保鲜：无 / 已自动过期剥离');
   }
 
+  const activeOverlayIds = [...new Set(
+    activeRuleObjs
+      .map(r => (typeof r.styleOverlayId === 'string' ? r.styleOverlayId.trim() : ''))
+      .filter(Boolean),
+  )];
   const staticSystem = staticLines.join('\n');
   const dynamicTail = dynamicLines.join('\n');
   return {
@@ -164,6 +170,7 @@ export function compilePrompt(state: CoreState, config: CoreConfig): CompiledPro
     subtextNote,
     dynamicTail,
     suppressedRules: suppressedBy,
+    activeOverlayIds,
     report,
   };
 }

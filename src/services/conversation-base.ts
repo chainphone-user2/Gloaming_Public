@@ -76,14 +76,18 @@ export function buildConversationBase(records:RecordEntity[],parent:Session,chil
  nextSession.candidateRecovery=auxPending||macroPending||parentCandidatePending||missingCandidate?{messageId:selectedNode?.id??parent.id,candidateId:selectedNode?logicalIdentity(selectedNode).candidateId:'empty',reason:'固定底本存在未恢复来源或缺失快照',auxiliary:auxPending||inheritedPending,psychology:psychologyPending,macros:macroPending}:undefined;
  for(const record of output)remapAuxiliary(record,mapping);
  if (parent.arc && parent.conversationType && !parent.isGroup) {
-  const rows = readConversationEvidence(projection, { characterId: parent.characterId, sessionId: parent.id });
-  const anchor = rows.find(row => row.reference.messageId === selectedNode?.id);
-  const cutoff = node.emptyNode ? 0 : anchor?.reference.storySequence
-   ?? rows.filter(row => mapping.has(row.reference.messageId)).at(-1)?.reference.storySequence ?? 0;
-  inheritArc(projection, parent, nextSession, mapping, cutoff);
-  const [updatedChild,...archives] = completionUpdates([...records,...output],nextSession);
-  Object.assign(nextSession,updatedChild);
-  for(const item of archives){const idx=output.findIndex(r=>r.id===item.id);if(idx>=0)output[idx]=item;else output.push(item);}
+  if (parent.stateBase?.state === 'needs-recovery' || parent.candidateRecovery || parent.memorySnapshot?.state === 'needs-recovery') {
+   nextSession.arc = { ...structuredClone(parent.arc), events: [], processed: [], history: undefined, calls: 0, lastError: undefined, lastRun: undefined };
+  } else {
+   const rows = readConversationEvidence(projection, { characterId: parent.characterId, sessionId: parent.id });
+   const anchor = rows.find(row => row.reference.messageId === selectedNode?.id);
+   const cutoff = node.emptyNode ? 0 : anchor?.reference.storySequence
+    ?? rows.filter(row => mapping.has(row.reference.messageId)).at(-1)?.reference.storySequence ?? 0;
+   inheritArc(projection, parent, nextSession, mapping, cutoff);
+   const [updatedChild,...archives] = completionUpdates([...records,...output],nextSession);
+   Object.assign(nextSession,updatedChild);
+   for(const item of archives){const idx=output.findIndex(r=>r.id===item.id);if(idx>=0)output[idx]=item;else output.push(item);}
+  }
  }
  report.push('继承截止：'+(selectedNode?'第'+(at+1)+'楼 · '+selectedNode.text.split(/\r?\n/)[0].slice(0,40):'底本起点'),'记忆底本：'+(nextSession.memorySnapshot?.state==='ready'?'可用':'待恢复'),'辅助变量：'+(auxiliary?'已继承':'尚无历史状态'),'心理状态：'+(nextCharacterStateConfig?.enabled?'已按分支节点继承':auxiliary?.psychology?'已继承':parent.psychology?.enabled?'尚未初始化':'未启用'),'局部ST宏：'+(macros?'已继承':'尚无可用快照'),'全局值保持共享，不随底本回退','世界书按当前资料复制，不按楼层回溯其编辑历史',evidenceMode?'来源只保存为冻结证据，不作为聊天历史重复发送':'保留截止节点内的可见聊天历史');
  return {session:nextSession,records:output,report,guards:[parent,...selected].map(r=>({id:r.id,revision:r.id===selectedNode?.id?actual!.revision:r.revision}))};

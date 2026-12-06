@@ -18,6 +18,7 @@ import type {
   ValidationError,
   WorkshopCompileIntensity,
   WorkshopInputStage,
+  WorkshopNarrativeMode,
 } from '../core/workshop-v2/types';
 import { validateCompiledAssets } from '../core/workshop-v2/validator';
 import type { Repository } from '../data/repository';
@@ -110,6 +111,7 @@ export async function runWorkshopBlueprintStage(options: {
   repository: Repository;
   rawCharacterData: string;
   compileIntensity?: WorkshopCompileIntensity;
+  narrativeMode?: WorkshopNarrativeMode;
   signal?: AbortSignal;
   onText?: (partial: string) => void;
   generateFn?: AssistantGenerateFn;
@@ -118,7 +120,11 @@ export async function runWorkshopBlueprintStage(options: {
   if (!raw) {
     throw Error('缺少待编译的角色资料，请先填写或导入设定。');
   }
-  const { system, user } = buildPromptC1Architect(raw, options.compileIntensity ?? 'cleaned');
+  const { system, user } = buildPromptC1Architect(
+    raw,
+    options.compileIntensity ?? 'cleaned',
+    options.narrativeMode ?? 'roleplay',
+  );
   const res = await callAssistantModel({
     repository: options.repository,
     purpose: 'analysis',
@@ -169,6 +175,7 @@ export async function compileWorkshopModules(options: {
   rawFirstMes?: string;
   sourceRoute?: WorkshopInputStage;
   compileIntensity?: WorkshopCompileIntensity;
+  narrativeMode?: WorkshopNarrativeMode;
   maxRepairAttempts?: number;
   signal?: AbortSignal;
   onProgress?: (event: WorkshopCompileProgress) => void;
@@ -179,6 +186,7 @@ export async function compileWorkshopModules(options: {
     throw Error('缺少重构蓝图，无法并发编译三件套。');
   }
   const intensity: WorkshopCompileIntensity = options.compileIntensity ?? 'cleaned';
+  const narrativeMode: WorkshopNarrativeMode = options.narrativeMode ?? 'roleplay';
   const maxRetries = options.maxRepairAttempts ?? 2;
   const emit = (ev: WorkshopCompileProgress) => options.onProgress?.(ev);
 
@@ -186,9 +194,9 @@ export async function compileWorkshopModules(options: {
   emit({ phase: 'compile', module: 'fsm', status: 'compiling', message: '正在并发编译：Schema 3.1 通用心理状态机…' });
   emit({ phase: 'compile', module: 'style', status: 'compiling', message: '正在并发编译：双层叙事风格包…' });
 
-  const c2Prompt = buildPromptC2Bundle(blueprint, options.rawFirstMes, intensity);
-  const c3Prompt = buildPromptC3Fsm(blueprint, intensity);
-  const c4Prompt = buildPromptC4Style(blueprint, intensity);
+  const c2Prompt = buildPromptC2Bundle(blueprint, options.rawFirstMes, intensity, narrativeMode);
+  const c3Prompt = buildPromptC3Fsm(blueprint, intensity, narrativeMode);
+  const c4Prompt = buildPromptC4Style(blueprint, intensity, narrativeMode);
 
   // Pre-warm model profile resolution before Promise.all so legacy modelConfig -> modelProfiles migration never races under CAS.
   await resolveAssistantModel(options.repository, 'chat');
@@ -307,6 +315,7 @@ export async function compileWorkshopModules(options: {
     repairAttempts,
     sourceRoute: options.sourceRoute ?? 'c1',
     compileIntensity: intensity,
+    narrativeMode,
   };
 }
 
@@ -319,6 +328,7 @@ export async function compileWorkshopV2FromDraft(options: {
   rawFirstMes?: string;
   sourceRoute?: WorkshopInputStage;
   compileIntensity?: WorkshopCompileIntensity;
+  narrativeMode?: WorkshopNarrativeMode;
   maxRepairAttempts?: number;
   signal?: AbortSignal;
   onBlueprint?: (blueprint: string) => void;
@@ -326,6 +336,7 @@ export async function compileWorkshopV2FromDraft(options: {
   generateFn?: AssistantGenerateFn;
 }): Promise<CompiledWorkshopV2Package> {
   const intensity: WorkshopCompileIntensity = options.compileIntensity ?? 'cleaned';
+  const narrativeMode: WorkshopNarrativeMode = options.narrativeMode ?? 'roleplay';
   options.onProgress?.({
     phase: 'c1',
     message: intensity === 'raw'
@@ -338,6 +349,7 @@ export async function compileWorkshopV2FromDraft(options: {
     repository: options.repository,
     rawCharacterData: options.rawCharacterData,
     compileIntensity: intensity,
+    narrativeMode,
     signal: options.signal,
     generateFn: options.generateFn,
   });
@@ -348,6 +360,7 @@ export async function compileWorkshopV2FromDraft(options: {
     rawFirstMes: options.rawFirstMes,
     sourceRoute: options.sourceRoute,
     compileIntensity: intensity,
+    narrativeMode,
     maxRepairAttempts: options.maxRepairAttempts,
     signal: options.signal,
     onProgress: options.onProgress,

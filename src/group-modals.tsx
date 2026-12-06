@@ -224,6 +224,7 @@ export function GroupCreateModal(props: GroupCreateModalProps) {
                       <b>{char.name}</b>
                       {isLocked && <span className="group-role-note"> · 原会话主角</span>}
                       {char.cardRole === 'bard' && <span className="group-role-note"> · 游吟诗人</span>}
+                      {char.cardRole === 'director' && <span className="group-role-note"> · 导演卡</span>}
                     </span>
                     <small className="group-picker-meta">{inherited}</small>
                   </span>
@@ -484,6 +485,7 @@ export function GroupManageModal(props: GroupManageModalProps) {
                         <span className="group-picker-title">
                           <b>{char?.name ?? '已删除角色'}</b>
                           {char?.cardRole === 'bard' && <span className="group-role-note"> · 游吟诗人</span>}
+                          {char?.cardRole === 'director' && <span className="group-role-note"> · 导演卡</span>}
                           {hasOverride && <span className="group-override-mark"> · 已临时覆盖</span>}
                         </span>
                         <small className="group-picker-meta">
@@ -646,7 +648,7 @@ export function GroupManageModal(props: GroupManageModalProps) {
                                 <option value="">选择其他人物卡替换…</option>
                                 {addableChars.map(c => (
                                   <option key={c.id} value={c.id}>
-                                    {c.name}{c.cardRole === 'bard' ? '（游吟诗人）' : ''}
+                                    {c.name}{c.cardRole === 'bard' ? '（游吟诗人）' : c.cardRole === 'director' ? '（导演卡）' : ''}
                                   </option>
                                 ))}
                               </select>
@@ -675,7 +677,7 @@ export function GroupManageModal(props: GroupManageModalProps) {
                 <option value="">＋ 拉入更多人物卡…</option>
                 {addableChars.map(c => (
                   <option key={c.id} value={c.id}>
-                    {c.name}{c.cardRole === 'bard' ? '（游吟诗人）' : ''}
+                    {c.name}{c.cardRole === 'bard' ? '（游吟诗人）' : c.cardRole === 'director' ? '（导演卡）' : ''}
                   </option>
                 ))}
               </select>

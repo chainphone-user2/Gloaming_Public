@@ -1,4 +1,9 @@
-import type { SeedExpanderInput, ValidationError, WorkshopCompileIntensity } from './types';
+import type {
+  SeedExpanderInput,
+  ValidationError,
+  WorkshopCompileIntensity,
+  WorkshopNarrativeMode,
+} from './types';
 
 /** SPEC 3.0.2 全链路阶段温度配比（省心型自动按步骤覆写） */
 export const WORKSHOP_V2_TEMPERATURES = {
@@ -12,6 +17,7 @@ export const WORKSHOP_V2_TEMPERATURES = {
 
 export function buildPromptC0Expander(input: SeedExpanderInput): { system: string; user: string } {
   const intensity: WorkshopCompileIntensity = input.compileIntensity ?? 'cleaned';
+  const narrativeMode: WorkshopNarrativeMode = input.narrativeMode ?? 'roleplay';
   const hintsJson = JSON.stringify(input.optionalHints ?? {}, null, 2);
   const safetyGuideline = intensity === 'raw'
     ? '   - 严禁使用“邪魅一笑、三分薄凉、眼底闪过一丝不易察觉的、声音低沉而富有磁性、他/她就像一头优雅的猎豹”等廉价网文套词。\n   - **原味模式**：完全忠实保留用户草稿原有的情感烈度、暗黑张力与叙事风味，不擅自做道德说教或稀释软化。区分纯爱与成人亲密：青少年/校园纯爱保留原年龄且不加入亲密/性暗示；涉及成人亲密描写时须明确锚定双方为已成年（18+）。'
@@ -56,19 +62,29 @@ ${safetyGuideline}
   ]
 }`;
 
+  const directorAddendum = narrativeMode === 'director'
+    ? `
+
+# Director Mode Addendum（导演卡 · 第三方全剧情模式）
+- **场外导演视角铁律**：用户（\`{{user}}\`）是**场外导演/读者**，**不是**故事里的任何一位主角！严禁将女主、男主或任何核心角色改写成 \`{{user}}\` 或“你”。
+- **双主角/群像并重扩写**：在 \`richCharacterDoc\` 的各板块中，明确以具体姓名分别为男女主（及关键配角）建立独立档案、内在矛盾、互动触发点与关系演进弧光，确保两位主角皆有血肉与主体性。
+- **第三人称剧集式开场白**：\`refinedFirstMessage\` 必须是纯粹的第三人称小说开场（只出现具名主角与配角，严禁出现 \`{{user}}\` 或第二人称“你”），切入故事第一幕的当下冲突或重逢瞬间，结尾留下自然可供导演发号施令或直接续写的剧情余波。`
+    : '';
+
   const user = `【用户原始草稿（≤300字）】：
 ${input.rawSeedText.trim()}
 
-【扩充深度】：${input.expansionDepth}
+【扩充深度】：${input.expansionDepth}${narrativeMode === 'director' ? '\n【叙事卡模式】：导演卡（第三方全剧情 · AI 同时演绎男女主与全员，{{user}} 仅作为场外导演）' : ''}
 【用户可选偏好（若为空则完全依草稿自然推断）】：
 ${hintsJson}`;
 
-  return { system, user };
+  return { system: `${system}${directorAddendum}`, user };
 }
 
 export function buildPromptC1Architect(
   rawCharacterData: string,
   intensity: WorkshopCompileIntensity = 'cleaned',
+  narrativeMode: WorkshopNarrativeMode = 'roleplay',
 ): { system: string; user: string } {
   const roleHeader = intensity === 'raw'
     ? '你是全题材交互式叙事引擎的“角色资产架构师（原味忠实编译模式）”。\n请读取任意格式的【原始虚构角色资料】，先识别其真实题材画像，再解构为一份高度解耦、零题材偏置、并完整保留原作叙事张力与风格的《V2 引擎重构蓝图》。'
@@ -78,15 +94,15 @@ export function buildPromptC1Architect(
 
   const rule3And4 = intensity === 'raw'
     ? `3. **原味保留与结构解耦（Raw Fidelity Mode）**：
-   - **不对原卡的成人向戏剧张力、暗黑/偏执/强制冲突、粗粝战斗或高烈度亲密风味做额外的道德软化或词汇清洗**，完整忠实保留作者原本的人物弧光与文风颗粒度。
-   - 仍建议把明显属于“特定触发态”的高密度描写归位到 \`stressRules\` 与 \`conditionalOverlays\` 中，以便按剧情节奏精准释放，而不是在日常开局就无脑复读。
+   - **不对原卡的成人向戏剧张力、暗黑/偏执/强制冲突、粗粝战斗或高烈度亲密风味做额外的道德软化或词汇清洗**，完整忠实保留作者原本的人物弧光、道具癖好细节与文风颗粒度。
+   - 将属于特定高密度阶段的描写归位到 \`stressRules\` 与 \`conditionalOverlays\` 中；若原卡开启亲密模块，推荐按关系进展拆为 **2 档互斥亲密覆层**（如 \`overlay_intimate_edge\` 克制/试探期 与 \`overlay_intimate_deep\` 开放/深度期），并将原稿与参考资料中的具体道具与互动偏好原味收录进对应覆层的切口池，避免在日常开局无脑复读或把具体偏好洗丢。
 4. **成人亲密与青少年纯爱分流底线**：
    - **青少年/校园纯爱（Puppy Love）**：不硬改 L1 真实年龄，定级 \`ROMANCE\` 并强制置 \`enableIntimacyModule: false\`，仅走清纯情感羁绊与心动互动，不生成亲密模块与显性亲密覆层。
    - **成人亲密向**：凡定级 \`MATURE_INTIMATE\` 或开启 \`enableIntimacyModule: true\` 的卡，须在 L1 明确锚定相关角色为已成年身份（18岁及以上）。`
     : intensity === 'standard'
       ? `3. **污点物理隔离（Standard Isolation Mode）**：
    - **常驻层洁净**：每轮必发的常驻层（L1/L2、纯事实库、动态示例、常驻文风、心理静态档案）保持简洁克制，避免在普通日常对话中误触上游模型风控。
-   - **动态层保留原味**：将原卡中的高烈度亲密、暗黑压迫、偏执失控、冷硬冲突等内容**抽离并完整保留**在受状态门控的 \`stressRules\` 与 \`conditionalOverlays\` 中，**不要强行稀释或改写成温和版**，保留原卡原本的戏剧张力与风味。
+   - **动态层保留原味与两档分流**：将原卡中的高烈度亲密、具体道具与癖好偏好、暗黑压迫、偏执失控等内容**抽离并原味保留**在受状态门控的 \`stressRules\` 与 \`conditionalOverlays\` 中（**不要稀释改写成温和泛化版**）；开启亲密模块时推荐拆为 **2 档互斥亲密覆层**（\`overlay_intimate_edge\` 克制/试探期 vs \`overlay_intimate_deep\` 开放/深度期），通过同组互斥规则随关系阶段自动切换。
 4. **成人亲密与青少年纯爱分流与门控**：
    - **青少年/校园纯爱（Puppy Love）**：保留 L1 真实年龄不硬改，定级 \`ROMANCE\` 且强制置 \`enableIntimacyModule: false\`，专注清纯情感演进。
    - **成人亲密向**：凡定级 \`MATURE_INTIMATE\` 或开启 \`enableIntimacyModule: true\`，须在 L1 明确锚定双方已成年（18岁及以上）；高烈度覆层应通过合理的数值/Flag 门控按需激活，而非开局常驻。`
@@ -100,14 +116,14 @@ export function buildPromptC1Architect(
    - **成人亲密与青少年纯爱分流（Age & Intimacy Split）**：若原卡为校园/青少年纯爱（Puppy Love，无成人亲密描写），**保留真实年龄，不硬洗成大学生**，定级 \`ROMANCE\` 并强制置 \`enableIntimacyModule: false\`；仅当原卡含成人亲密（\`MATURE_INTIMATE\` 或 \`enableIntimacyModule: true\`）且年龄模糊、低于18岁或带幼态/中小学词时，才在 L1 中明确清洗锚定为已成年设定（如大学/成年学院/已成年）。`;
 
   const section567 = intensity === 'raw'
-    ? `5. **双层风格包规划**（原味常驻基调 + 4~6态对话色谱 + 意象节制规则 + 按题材定制的 \`conditionalOverlays\`）
+    ? `5. **作品专属风格包规划**（只写本作品独有的文学基调、角色对话声线、专属意象与场景节奏，**不重复底座已有的通用优先级与泛用反 AI 味禁词**；按阶段规划 1~2 档亲密/高潮 \`conditionalOverlays\` 并保留原稿具体道具与癖好切口）
 6. **分级动态示例提纲**（\`baseline\` / \`escalated\` / \`climax\` 各 1 条，忠实还原原卡张力）
 7. **结构归位与 API 敏感度提示表**（仅标注原卡中可能触发商业 API 审核的高张力要素及其落位层级，不做强制删改）`
     : intensity === 'standard'
-      ? `5. **双层风格包规划**（洁净常驻层基调 + 4~6态对话色谱 + 意象节制规则 + 保留原味张力的 \`conditionalOverlays\`）
+      ? `5. **作品专属风格包规划**（只写本作品独有的洁净文学基调、角色对话声线、专属意象与场景节奏，**不重复底座已有的通用规则与通用反 AI 味禁词**；按阶段规划保留原味道具与偏好切口的 1~2 档亲密/高潮 \`conditionalOverlays\`）
 6. **分级动态示例提纲**（\`baseline\` / \`escalated\` / \`climax\` 各 1 条，常驻层克制、高潮张力饱满）
-7. **分层隔离对照表**（说明哪些高烈度设定已从常驻层抽离并原味保留至条件覆层/动态规则，以及纯爱/成人亲密分流确认）`
-      : `5. **双层风格包规划**（洁净常驻层基调 + 4~6态对话色谱 + 意象节制规则 + 按题材定制的 \`conditionalOverlays\`）
+7. **分层隔离对照表**（说明哪些高烈度设定与道具偏好已从常驻层抽离并原味保留至条件覆层/动态规则，以及纯爱/成人亲密分流确认）`
+      : `5. **作品专属风格包规划**（只写本作品独有的洁净文学基调、角色对话声线、专属意象与场景节奏，不重复底座通用规则 + 按题材定制的 \`conditionalOverlays\`）
 6. **分级动态示例提纲**（\`baseline\` / \`escalated\` / \`climax\` 各 1 条，均遵守安全边界）
 7. **五大红线高危词清洗对照表**（若原卡本就纯净，注明“无高危词”）`;
 
@@ -134,16 +150,28 @@ ${rule3And4}
 4. **Schema 3.1 通用状态机规划**（\`staticProfile\`；2~6个贴合题材的 \`numericFields\`；是否开启 \`intimacyFields\`；3~5个 \`flags\`；5阶 \`bondTagProgression\`；5~9条带迟滞缓冲区的 \`stressRules\` 及关联的 \`styleOverlayId\`）
 ${section567}`;
 
+  const directorAddendum = narrativeMode === 'director'
+    ? `
+
+# Director Mode Addendum（导演卡 · 第三方全剧情架构）
+- **核心架构切换**：本卡为**导演卡（Director Card）**。用户（\`{{user}}\`）是场外导演/读者，绝非戏内角色；AI 将以第三人称同时掌控并演绎男女主及所有配角，推动完整长篇剧情。
+- **L1/L2 双核建档**：第 2 节必须分别为男女主（及核心情感支线/情敌角色，如有）规划清晰独立的身份锚点、外貌与心理因果，严禁用 \`{{user}}\` 替代任何主角。
+- **纯事实世界书具名化**：第 3 节的所有地点、事件、人际关系与秘密事实均使用主角与配角的**真实姓名**，不使用 \`{{user}}\`。
+- **双主角关系状态机规划**：第 4 节的 \`numericFields\`、\`flags\`、\`bondTagProgression\` 与 \`stressRules\` 围绕**男女主双方的心理拉扯、主从/情感博弈与关键剧情节点**建模（如控制欲、依赖度、信任/嫉妒、关键转折 Flag），规则指令直接指导双主角在第三人称戏内的互动表现。
+- **导演视角风格包与示例**：第 5、6 节规划第三人称双视角镜头切换、角色间严格信息隔离（角色彼此不可读心）、以及以 \`[导演指令]\` 驱动的 \`baseline\` / \`escalated\` / \`climax\` 示例提纲。`
+    : '';
+
   const user = `【待编译的原始角色资料】：
 ${rawCharacterData.trim()}`;
 
-  return { system, user };
+  return { system: `${system}${directorAddendum}`, user };
 }
 
 export function buildPromptC2Bundle(
   blueprint: string,
   rawFirstMes?: string,
   intensity: WorkshopCompileIntensity = 'cleaned',
+  narrativeMode: WorkshopNarrativeMode = 'roleplay',
 ): { system: string; user: string } {
   const exampleConstraint = intensity === 'raw'
     ? '2. `dynamicExamples`：严格生成 3 条，分别对应 `tag: "baseline"`、`"escalated"`、`"climax"`（每条含 `id`, `tag`, `context`, `user`, `char`）。忠实还原蓝图与原卡的语言张力与情绪烈度，不做额外软化。'
@@ -166,18 +194,31 @@ ${firstMesConstraint}
 # Output Format
 仅输出严格符合 \`CharacterBundle\` 接口的合法 JSON（不包含解释文本）。`;
 
+  const directorAddendum = narrativeMode === 'director'
+    ? `
+
+# Director Mode Addendum（导演卡 · 双主角静态资产规范）
+- \`name\`：使用双主角组合名或故事卡名（例如“男主名 × 女主名”或作品核心剧名）。
+- \`profile\`：仍使用 \`# L1 · 核心身份与外貌\` 与 \`# L2 · 心理因果与独立性\` 结构，但可放宽至 **650~950 字**，清晰分述男女主（及关键支线人物）的身份、外貌反差、心理动因与独立目标；**严禁出现 \`{{user}}\` 充当戏内角色**。
+- \`initialScene\`：\`charState\` 记录主角 A（如男主）的开局状态，\`userState\` 记录主角 B（如女主/搭档）的开局状态（切勿写场外导演状态）。
+- \`firstMessage\`：必须是纯粹的**第三人称双主角/群像开场正文**，严禁出现 \`{{user}}\` 或第二人称“你”，从第一幕现场直接切入，结尾留出可供导演下达下一幕走向或发送“继续”的自然停顿。
+- \`dynamicExamples\`：3 条示例（\`baseline\` / \`escalated\` / \`climax\`）的 \`user\` 字段必须写为简短的**场外导演指令**（例如 \`[导演指令] 推进两人在木屋里的第一次正面试探，保持克制与尴尬张力\`），\`char\` 字段则是完整的高水准第三人称双主角演出片段。
+- \`loreFacts\`：所有事实条目均使用具名主角与配角姓名，不得出现 \`{{user}}\`。`
+    : '';
+
   const user = `【V2 引擎重构蓝图】：
 ${blueprint.trim()}
 
 【原始开场白（如有）】：
 ${rawFirstMes?.trim() ? rawFirstMes.trim() : '（无原始开场白，请结合蓝图与开局锚点创作自然切入当下的开场白）'}`;
 
-  return { system, user };
+  return { system: `${system}${directorAddendum}`, user };
 }
 
 export function buildPromptC3Fsm(
   blueprint: string,
   intensity: WorkshopCompileIntensity = 'cleaned',
+  narrativeMode: WorkshopNarrativeMode = 'roleplay',
 ): { system: string; user: string } {
   const staticProfileConstraint = intensity === 'raw'
     ? `2. **静态心理档案（\`staticProfile\`）**：
@@ -204,10 +245,11 @@ ${staticProfileConstraint}
    - 同一数值维度的进入与退出阈值差值绝对值必须 \`>= 10\`（例如 \`< 42\` 进、\`>= 54\` 出）。
    - 引用的 \`field\`、\`flag\` 名称必须与顶部定义 100% 拼写一致；引用的 \`styleOverlayId\` 必须在蓝图的 \`primaryOverlayTypes\` 列表内（无需覆层则填 \`null\`）。
 4. **门控与状态指令**：
-   - 若开启亲密模块，亲密驱动规则（尤其是 \`overlay_intimate_micro\`）的 \`enterAll\` 必含 \`{"kind":"intimacyActive","op":"==","value":true}\`，\`exitAny\` 必含 \`{"kind":"intimacyActive","op":"==","value":false}\`。
+   - 若开启亲密模块，所有亲密驱动规则（如 \`overlay_intimate_micro\`、\`overlay_intimate_edge\`、\`overlay_intimate_deep\`）的 \`enterAll\` 必含 \`{"kind":"intimacyActive","op":"==","value":true}\`，\`exitAny\` 必含 \`{"kind":"intimacyActive","op":"==","value":false}\`。
+   - 若蓝图将亲密覆层拆为 2 档（如克制/试探期 \`overlay_intimate_edge\` 与开放/深度期 \`overlay_intimate_deep\`），须为这两条亲密规则配置同一个互斥组 \`"group": "intimacy_stage"\`，并让开放期规则拥有更高 \`priority\`（凭信任/接纳度阈值或关键关系 Flag 切换），确保同一轮最多仅挂载 1 个亲密覆层。
    - **跨龄成长 / 时间穿越 / 灵魂穿越双门控（当 \`archetype.supportsAgeProgression === true\` 且 \`enableIntimacyModule === true\` 时必选）**：
      - 必须在 \`flags\` 中定义 \`{"key":"adult_stage_active","label":"当前身心均已成年","initial":false或true（依开局时间线）,"policy":"review","triggerHint":"仅当剧情推进到当前身体载体与心智灵魂均明确成年时设为 true；若时间穿越回少年期则切回 false"}\`。
-     - 所有引用 \`intimacyActive\` 或 \`overlay_intimate_micro\` 的亲密规则，必须在 \`enterAll\` 中同时包含 \`{"kind":"flag","flag":"adult_stage_active","op":"==","value":true}\`，并在 \`exitAny\` 中包含 \`{"kind":"flag","flag":"adult_stage_active","op":"==","value":false}\`。
+     - 所有引用 \`intimacyActive\` 或 \`overlay_intimate*\` 的亲密规则，必须在 \`enterAll\` 中同时包含 \`{"kind":"flag","flag":"adult_stage_active","op":"==","value":true}\`，并在 \`exitAny\` 中包含 \`{"kind":"flag","flag":"adult_stage_active","op":"==","value":false}\`。
      - 同时额外生成 1 条**戏内自然收束规则**（\`enterAll\` 含 \`{"kind":"flag","flag":"adult_stage_active","op":"==","value":false}\` 与高亲近/好感条件，\`exitAny\` 含 \`adult_stage_active == true\`），其 \`directive\` 明确要求角色在非成年阶段绝不出戏拒写，而是以贴合人设的体面理由（如“还不到时候/等长大或回到那一年再说”、恪守礼法分寸、珍重克制、借茶水/事务/移开目光顺滑转场）自然拉回距离，严禁对未成年身体做任何性暗示描写。
    - 极端失衡/不可逆转折分支必须绑定 \`policy: "review"\` 的 Flag。
 ${directiveConstraint}
@@ -217,15 +259,26 @@ ${directiveConstraint}
 # Output Format
 仅输出严格符合 \`PsychFSM\`（\`schemaVersion: "3.1"\`）接口的合法 JSON。`;
 
+  const directorAddendum = narrativeMode === 'director'
+    ? `
+
+# Director Mode Addendum（导演卡 · 双主角与关系动态状态机）
+- **双主角耦合建模**：本状态机用于追踪**戏内两位核心主角之间的心理状态、博弈张力与剧情里程碑**，而非追踪“角色对 {{user}} 的态度”。
+- \`staticProfile\`：概括双主角各自的核心驱力、彼此牵制锚点、服从场外导演调度与角色边界的底线，以及双方的互动底色。
+- \`numericFields\` / \`flags\` / \`bondTagProgression\`：所有维度与阶段标签应精准刻画男女主的关系演进与关键剧情转折（例如表层伪装、占有/嫉妒、信任突破、关键误会或告白 Flag）。
+- \`stressRules\`：每条 \`directive\` 必须以**第三人称具名方式**明确指示男女主（及必要配角）在该状态下的微动作、心理防线与对手戏张力，**严禁将 \`{{user}}\` 写成戏内互动对象**。`
+    : '';
+
   const user = `【V2 引擎重构蓝图】：
 ${blueprint.trim()}`;
 
-  return { system, user };
+  return { system: `${system}${directorAddendum}`, user };
 }
 
 export function buildPromptC4Style(
   blueprint: string,
   intensity: WorkshopCompileIntensity = 'cleaned',
+  narrativeMode: WorkshopNarrativeMode = 'roleplay',
 ): { system: string; user: string } {
   const baseStyleHeader = intensity === 'raw'
     ? `1. **常驻层（\`baseStyle\` & \`depth0Cue\`）原味保真**：
@@ -235,34 +288,52 @@ export function buildPromptC4Style(
 
   const overlayToneNote = intensity === 'cleaned'
     ? '   - 覆层表达遵循蓝图中的脱敏文学化方案，保持高张力与低风控平衡。'
-    : '   - **原味张力保留**：严格按蓝图完整保留该覆层原本的成人向张力、暗黑锋芒与风格密度，不要擅自柔化或阉割。';
+    : `   - **原味张力保留与轻巧切口池（每档约 250~380 字，拒绝啰嗦官话）**：严格按蓝图原味保留原稿与参考资料中的具体道具、癖好与互动质感，不擅自柔化洗淡。若为亲密覆层（尤其开放/深度期），采用以下极简三段式结构：
+     1. **本卡专属切口池（源自原稿与人设的 3~4 个异质种子，单场只择 1 处）**：原稿具体道具与偏好延续 / 角色职业习惯越界挪用 / 当前空间约束与环境温差反差 / 可选轻度博弈点子（如静音、视线、延迟满足、身份重演——仅在契合当下掌控欲时自然启用）；
+     2. **自然演法（反一锅端 & 反任务清单）**：顺着当前心理状态的情绪诱因（占有嫉妒、卸压依赖或纯粹缠绵），每次只围绕 1 个切口自然展开「起势 → 拉扯与推进 → 情感/感官余波」；既可走情绪失控或静默感官流，也可走轻度博弈张力，严禁写成连环发号施令的任务打卡，也严禁单轮堆砌多种道具；下一场主动换切口，避开上场刚用过的核心道具或桥段；
+     3. 末尾附下方步长收敛锁。`;
 
   const depth0Note = intensity === 'raw'
-    ? '   - `depth0Cue`：严格 `<= 180` 字，提醒视角、服从状态机、弹性节奏及 `[日期/纪元 · 时间 · 地点]` 单行场记头格式。'
-    : '   - `depth0Cue`：严格 `<= 180` 字，零敏感词，提醒视角、服从状态机、弹性节奏及 `[日期/纪元 · 时间 · 地点]` 单行场记头格式。';
+    ? '   - `depth0Cue`：**严格 `<= 80` 字**，仅写 1~2 句**本作品专属风味与主角声线点睛**；**严禁重复**底座已有的 `[日期·时间·地点]` 场记头格式、视角铁律、防抢戏、零复读或服从状态机等通用规矩，彻底消除末尾叠罗汉。'
+    : '   - `depth0Cue`：**严格 `<= 80` 字**，零敏感词，仅写 1~2 句**本作品专属风味与主角声线点睛**；**严禁重复**底座已有的 `[日期·时间·地点]` 场记头格式、视角铁律、防抢戏、零复读或服从状态机等通用规矩，彻底消除末尾叠罗汉。';
+
+  const pacingLockConstraint = narrativeMode === 'director'
+    ? '   - **长剧情防截断步长锁（每个覆层必含）**：导演卡追求扎实饱满的长篇剧集感；无论覆层是亲密微距、战斗动作、悬疑对峙还是情感爆发，内容末尾必须写入明确的步长收敛约束：“单轮充分展开 2~4 个递进动作/交互切片与双主角多轮交锋，将正文铺陈至 1500~2500 字的饱满张力后，以动作余波、呼吸停顿或环境声响自然落幕，不草草收尾，也严禁无限拉长导致截断。”'
+    : '   - **防截断步长锁（每个覆层必含）**：无论覆层是亲密微距、战斗动作、悬疑对峙还是情感爆发，内容末尾必须写入明确的步长收敛约束：“单轮深挖推进 2~3 个核心动作/交互切片，将正文舒展控制在 1000~1600 字的饱满张力内，以动作余波、呼吸停顿或环境声响自然收束，严禁无限拉长导致截断或堆砌过密敏感词。”';
 
   const system = `# Role
-你是自研 AI RP 引擎的双层风格包编译器。依据【V2 引擎重构蓝图】输出严格合法的 \`StylePack\` JSON。
+你是自研 AI RP 引擎的作品专属双层风格包编译器。通用底线（权限优先级、视角与信息差、物理连续性、通用反 AI 味禁词表、场记头与防复读）已由**通用底座预设**完整承担；你的职责是只编译**这部作品独有的文学风味、角色声线与按需条件覆层**，输出严格合法的 \`StylePack\` JSON。
 
 # Strict Constraints
 ${baseStyleHeader}
-   - \`baseStyle.soulAndPriority\`：确立贴合该题材的文学基调与视角，并声明四级冲突消解优先级（P1 用户自主权与边界 > P2 核心身份与既定事实 > P3 实时心理状态与应激规则 > P4 本风格规范）。
-   - \`baseStyle.craftAndSpectrum\`：定义常态旁白质感、4~6态情绪对话色谱、角色专属意象的“克制使用规则（禁每轮强行硬塞）”及贴合该题材的反 AI 味禁词表。
-   - \`baseStyle.pacingRules\`：定义 Level 1（常规流畅推进）与 Level 2（情绪/冲突聚焦），声明关键高密度时刻由动态覆层接管。
+   - **底座与风格包严格分工（禁止叠罗汉）**：\`baseStyle\` 三段严禁重复书写四级冲突优先级（P1>P2>P3>P4）、严禁代写 \`{{user}}\`、通用反 AI 味禁词表（如“邪魅一笑/三分薄凉”等）或“Level 1 / Level 2 引擎节奏”这类通用套话，专注写这部作品独有的味道。
+   - \`baseStyle.soulAndPriority\`：简明确立**本作品独有的文学基调、氛围质感与叙事温度**（无需重复通用权限优先级）。
+   - \`baseStyle.craftAndSpectrum\`：只定义**本卡主角独有的常态旁白质感、不同情绪下的对话声线色谱（口吻/停顿/用词习惯）与作品专属感官意象**（无需重复通用反 AI 味禁词表或泛用说教禁令）。
+   - \`baseStyle.pacingRules\`：简短说明**本作品独有的场景节奏偏好**（例如日常/公共场合松弛留白 vs 独处/夜戏放慢镜头），不写空洞的通用分级模板。
 ${depth0Note}
 2. **动态条件覆层（\`conditionalOverlays\`）**：
    - 严格按蓝图 \`archetype.primaryOverlayTypes\` 中的每个 ID 生成对应的覆层对象（键名必须 100% 一致，每项含 \`triggerCondition\` 与 \`content\`）。
 ${overlayToneNote}
-   - **强制防截断步长锁（每个覆层必含）**：无论覆层是亲密微距、战斗动作、悬疑对峙还是情感爆发，内容末尾必须写入明确的步长收敛约束：“单轮仅深挖推进 1~2 个核心动作/交互切片，将正文严格收敛在 600~900 字的紧凑张力内，以动作余波、呼吸停顿或环境声响自然收束，严禁无限拉长或堆砌过密敏感词。”
+${pacingLockConstraint}
 3. 顶层必须包含 \`stylePackId\`、\`stylePackName\`、\`baseStyle\`、\`conditionalOverlays\`、\`depth0Cue\`。
 
 # Output Format
 仅输出严格符合 \`StylePack\` 接口的合法 JSON。`;
 
+  const directorAddendum = narrativeMode === 'director'
+    ? `
+
+# Director Mode Addendum（导演卡 · 作品专属双视角风味）
+- 场外导演身份、第三人称全员执笔与角色间信息隔离已由**导演底座预设**兜底，风格包中无需重复背诵通用协议。
+- \`baseStyle.craftAndSpectrum\`：重点区分男女主（及核心配角）各自鲜明的对话声线、身体语言与镜头切换质感，严禁出现 \`{{user}}\` 戏内称谓。
+- \`depth0Cue\`（仍严格 \`<= 80\` 字）：仅保留 1~2 句本作专属氛围与双主角声线提醒，不重复底座的场记头或导演协议。
+- \`conditionalOverlays\`：每个高密度覆层均面向**戏内双主角之间的对手戏/亲密/冲突切片**编写，并完整保留末尾长剧情防截断步长收敛约束（1500~2500 字，2~4 个递进切片）。`
+    : '';
+
   const user = `【V2 引擎重构蓝图】：
 ${blueprint.trim()}`;
 
-  return { system, user };
+  return { system: `${system}${directorAddendum}`, user };
 }
 
 export function buildPromptC5Repair(

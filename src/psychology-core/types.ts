@@ -76,6 +76,8 @@ export interface StressRule {
   group?: string;
   /** Higher priority wins within a mutual-exclusion group and in Top-N directive truncation (default 0). */
   priority?: number;
+  /** Optional conditional style overlay ID automatically mounted when this stress rule is active. */
+  styleOverlayId?: string | null;
 }
 
 export interface StaticProfile {
@@ -170,6 +172,8 @@ export interface CompiledPrompt {
   dynamicTail: string;
   /** Active rules suppressed by a higher-priority rule in the same mutual-exclusion group (loserId -> winnerId). */
   suppressedRules: Record<string, string>;
+  /** Conditional style overlay IDs requested by currently active stress rules. */
+  activeOverlayIds?: string[];
   /** Human readable diagnostics for prompt previews. */
   report: string[];
 }

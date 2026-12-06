@@ -7,6 +7,9 @@ export type ContentRating = 'SFW_DAILY' | 'ROMANCE' | 'ACTION_DARK' | 'MATURE_IN
 /** 工坊编译强度：清洗（全层脱敏） / 标准（常驻洁净、动态覆层保留原味） / 原味（保留原风味，仅保留结构与未成年底线） */
 export type WorkshopCompileIntensity = 'cleaned' | 'standard' | 'raw';
 
+/** 叙事卡模式：1v1 角色扮演（roleplay） / 第三方导演卡（director，AI 同时演绎男女主与全员剧情） */
+export type WorkshopNarrativeMode = 'roleplay' | 'director';
+
 /** 适用于全题材的通用叙事强度路由标签 */
 export type ExampleRouteTag = 'baseline' | 'escalated' | 'climax';
 
@@ -154,6 +157,7 @@ export interface SeedExpanderInput {
   rawSeedText: string;
   expansionDepth: ExpansionDepth;
   compileIntensity?: WorkshopCompileIntensity;
+  narrativeMode?: WorkshopNarrativeMode;
   optionalHints?: {
     genre?: string;
     rating?: ContentRating;
@@ -220,4 +224,5 @@ export interface CompiledWorkshopV2Package {
   };
   sourceRoute: WorkshopInputStage;
   compileIntensity?: WorkshopCompileIntensity;
+  narrativeMode?: WorkshopNarrativeMode;
 }
